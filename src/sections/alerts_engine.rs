@@ -1583,7 +1583,6 @@ pub fn template_status(cx: &mut App, sid: Uuid, template_id: &str) -> (usize, us
 /// For the Overview "Set alert" buttons: asks the Alerts section of `sid` to
 /// open the set-alert dialog for `template_id` (edits the alert if there is
 /// exactly one). Then select `Section::Alerts` in the workspace.
-#[allow(dead_code)]
 pub fn request_open(cx: &mut App, sid: Uuid, template_id: &str) {
     hub(cx).update(cx, |h, cx| {
         h.pending_open = Some((sid, template_id.to_owned()));

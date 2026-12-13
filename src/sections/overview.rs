@@ -274,7 +274,8 @@ impl OverviewView {
         );
     }
 
-    fn open_alerts(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_alerts(&self, template: &str, window: &mut Window, cx: &mut Context<Self>) {
+        super::alerts::engine::request_open(cx, self.ctx.server.id, template);
         let _ = self.ctx.workspace.update(cx, |w, cx| w.select(Section::Alerts, window, cx));
     }
 
@@ -372,8 +373,8 @@ impl Render for OverviewView {
         let mem_frac = self.mem_frac();
         let root = self.root().cloned();
         let disk_frac = root.as_ref().map(|f| (f.used / f.size) as f32).unwrap_or(0.);
-        let alert_btn = |id: &'static str| {
-            ui::button(id, "Set alert").icon("bell").small().on_click(cx.listener(|v, _, window, cx| v.open_alerts(window, cx))).render(&t).into_any_element()
+        let alert_btn = |id: &'static str, template: &'static str| {
+            ui::button(id, "Set alert").icon("bell").small().on_click(cx.listener(move |v, _, window, cx| v.open_alerts(template, window, cx))).render(&t).into_any_element()
         };
         let load_frac = if self.cores > 0 { self.load[0] / self.cores as f32 } else { 0. };
 
@@ -396,7 +397,7 @@ impl Render for OverviewView {
                 .justify_between()
                 .items_center()
                 .child(ui::pill(&t, format!("{:.0}% of {} cores busy (1m)", load_frac * 100., self.cores), if load_frac > 1. { Tone::Danger } else if load_frac > 0.7 { Tone::Warn } else { Tone::Muted }))
-                .child(alert_btn("cpu-alert"))
+                .child(alert_btn("cpu-alert", "cpu-usage"))
                 .into_any_element(),
         );
         let ram_card = self.card(
@@ -422,7 +423,7 @@ impl Render for OverviewView {
                 ("Buffers / cache".into(), ui::bytes(m.buffers + m.cached)),
                 ("Swap".into(), if m.swap_total > 0. { format!("{} / {}", ui::bytes(m.swap_total - m.swap_free), ui::bytes(m.swap_total)) } else { "None".into() }),
             ],
-            h_flex().items_center().child(div().text_size(px(11.)).text_color(t.dim).child(format!("{} available", ui::bytes(m.avail)))).child(div().flex_1()).child(alert_btn("mem-alert")).into_any_element(),
+            h_flex().items_center().child(div().text_size(px(11.)).text_color(t.dim).child(format!("{} available", ui::bytes(m.avail)))).child(div().flex_1()).child(alert_btn("mem-alert", "memory-usage")).into_any_element(),
         );
         let disk_card = self.card(
             &t,
@@ -446,7 +447,7 @@ impl Render for OverviewView {
                 Some(f) => vec![("Used".into(), format!("{} / {}", ui::bytes(f.used), ui::bytes(f.size))), ("Device".into(), f.device.clone()), ("Type".into(), f.kind.clone())],
                 None => vec![("Used".into(), "—".into())],
             },
-            h_flex().items_center().child(div().text_size(px(11.)).text_color(t.dim).child(root.as_ref().map(|f| format!("{} free", ui::bytes(f.size - f.used))).unwrap_or_default())).child(div().flex_1()).child(alert_btn("disk-alert")).into_any_element(),
+            h_flex().items_center().child(div().text_size(px(11.)).text_color(t.dim).child(root.as_ref().map(|f| format!("{} free", ui::bytes(f.size - f.used))).unwrap_or_default())).child(div().flex_1()).child(alert_btn("disk-alert", "disk-usage")).into_any_element(),
         );
 
         // Network
