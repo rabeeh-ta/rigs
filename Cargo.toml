@@ -1,0 +1,57 @@
+[package]
+name = "rigs"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Rigs: a native macOS app to watch and run your servers over SSH."
+
+[[bin]]
+name = "rigs"
+path = "src/main.rs"
+
+[dependencies]
+# UI: the same GPUI snapshot and component kit Herdr ships (vendor/, patches marked HERDR:).
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "runtime_shaders"] }
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.14" }
+gpui-base = { path = "vendor/gpui-kit/crates/base" }
+
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+dirs = "6"
+futures = "0.3"
+parking_lot = "0.12"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
+uuid = { version = "1", features = ["v4", "serde"] }
+jiff = "0.2"
+alacritty_terminal = "0.25"
+
+[patch.crates-io]
+# HERDR: production frame capture without test-support dependencies.
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+# HERDR: an idle window stops waking every vsync.
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 16
+
+[profile.release.build-override]
+strip = "none"
