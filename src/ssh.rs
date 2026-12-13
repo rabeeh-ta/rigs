@@ -9,7 +9,6 @@
 use crate::store::{Auth, Server};
 use anyhow::{Context as _, Result, anyhow, bail};
 use parking_lot::Mutex;
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -59,7 +58,6 @@ pub struct Session {
     master: Mutex<Option<Child>>,
     /// Password used for `sudo -S`, once the user gave it (or it was in the Keychain).
     sudo_password: Mutex<Option<String>>,
-    pub connected_at: Instant,
 }
 
 impl Drop for Session {
@@ -110,7 +108,7 @@ impl Session {
         }
         let sudo = crate::keychain::get(&server.id.to_string(), "sudo")
             .or_else(|| matches!(server.auth, Auth::Password).then(|| crate::keychain::get(&server.id.to_string(), "password")).flatten());
-        Ok(Arc::new(Session { server, socket, master: Mutex::new(Some(child)), sudo_password: Mutex::new(sudo), connected_at: Instant::now() }))
+        Ok(Arc::new(Session { server, socket, master: Mutex::new(Some(child)), sudo_password: Mutex::new(sudo) }))
     }
 
     pub fn is_alive(&self) -> bool {
@@ -145,10 +143,6 @@ impl Session {
         ]
     }
 
-    pub fn socket(&self) -> &PathBuf {
-        &self.socket
-    }
-
     /// Runs `script` with bash on the server and waits for it.
     pub fn exec(&self, script: &str) -> Result<Output> {
         self.exec_with_stdin(script, None, None)
@@ -159,6 +153,17 @@ impl Session {
     }
 
     pub fn exec_with_stdin(&self, script: &str, stdin: Option<&[u8]>, timeout: Option<Duration>) -> Result<Output> {
+        let started = Instant::now();
+        let out = self.exec_inner(script, stdin, timeout);
+        let took = started.elapsed();
+        if took > Duration::from_millis(1500) {
+            let first = script.lines().find(|l| !l.trim().is_empty() && !l.starts_with("export PATH")).unwrap_or("").chars().take(80).collect::<String>();
+            tracing::debug!("slow exec on {} ({:.1}s): {first}", self.server.name, took.as_secs_f32());
+        }
+        out
+    }
+
+    fn exec_inner(&self, script: &str, stdin: Option<&[u8]>, timeout: Option<Duration>) -> Result<Output> {
         let mut cmd = Command::new("ssh");
         cmd.args(self.client_args());
         cmd.arg("--").arg(format!("bash -c {}", sh_quote(script)));
@@ -225,22 +230,33 @@ impl Session {
         self.sudo_password.lock().is_some()
     }
 
-    /// Streams stdout lines of a long-running command until `stop` is set or it ends.
+    /// Streams stdout of a long-running command (tail -F, journalctl -f, …)
+    /// until the callback returns false, the handle is stopped/dropped, or it
+    /// ends. The remote job runs in its own process group and is killed as
+    /// soon as our side closes, so a stopped follow never leaves a `tail`
+    /// running on the server.
     pub fn stream(&self, script: &str, sudo: bool, mut on_chunk: impl FnMut(&str) -> bool + Send + 'static) -> Result<StreamHandle> {
-        let script = if sudo && self.server.user != "root" {
-            match self.sudo_password.lock().clone() {
-                Some(_) => format!("sudo -S -p '' bash -c {}", sh_quote(script)),
+        let password = if sudo && self.server.user != "root" { self.sudo_password.lock().clone() } else { None };
+        let job = if sudo && self.server.user != "root" {
+            match password {
+                Some(_) => format!("printf '%s\\n' \"$__p\" | sudo -S -p '' bash -c {}", sh_quote(script)),
                 None => format!("sudo -n bash -c {}", sh_quote(script)),
             }
         } else {
-            script.to_owned()
+            format!("bash -c {}", sh_quote(script))
         };
+        // Job control gives the job its own process group and lets the watcher
+        // keep our stdin; EOF on it means Rigs went away.
+        let wrapper = format!(
+            "set -m\n{read}( {job} ) &\n__pid=$!\n{{ cat >/dev/null; kill -TERM -- -$__pid 2>/dev/null; }} &\n__w=$!\nwait $__pid; __rc=$?\nkill -- -$__w 2>/dev/null\nexit $__rc\n",
+            read = if password.is_some() { "IFS= read -r __p\n" } else { "" },
+        );
         let mut cmd = Command::new("ssh");
         cmd.args(self.client_args());
-        cmd.arg("--").arg(format!("bash -c {}", sh_quote(&script)));
+        cmd.arg("--").arg(format!("bash -c {}", sh_quote(&wrapper)));
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
-        if let (true, Some(pw)) = (sudo, self.sudo_password.lock().clone()) {
+        if let Some(pw) = &password {
             let _ = child.stdin.as_mut().unwrap().write_all(format!("{pw}\n").as_bytes());
         }
         let mut out = child.stdout.take().unwrap();
@@ -275,38 +291,6 @@ impl Session {
             let _ = child.lock().kill();
         });
         Ok(handle)
-    }
-
-    /// Copies a remote file to `local`.
-    pub fn download(&self, remote: &str, local: &std::path::Path) -> Result<()> {
-        let status = Command::new("scp")
-            .args(["-q", "-o", "ControlMaster=no", "-o", "LogLevel=ERROR", "-o"])
-            .arg(format!("ControlPath={}", self.socket.display()))
-            .args(["-P", &self.server.port.to_string(), "-r"])
-            .arg(format!("{}@{}:{}", self.server.user, self.server.host, sh_quote(remote)))
-            .arg(local)
-            .stdin(Stdio::null())
-            .output()?;
-        if !status.status.success() {
-            bail!("{}", String::from_utf8_lossy(&status.stderr).trim());
-        }
-        Ok(())
-    }
-
-    /// Copies a local file or folder into the remote directory `remote_dir`.
-    pub fn upload(&self, local: &std::path::Path, remote_dir: &str) -> Result<()> {
-        let status = Command::new("scp")
-            .args(["-q", "-o", "ControlMaster=no", "-o", "LogLevel=ERROR", "-o"])
-            .arg(format!("ControlPath={}", self.socket.display()))
-            .args(["-P", &self.server.port.to_string(), "-r"])
-            .arg(local)
-            .arg(format!("{}@{}:{}", self.server.user, self.server.host, sh_quote(remote_dir)))
-            .stdin(Stdio::null())
-            .output()?;
-        if !status.status.success() {
-            bail!("{}", String::from_utf8_lossy(&status.stderr).trim());
-        }
-        Ok(())
     }
 
     /// Round trip time of a no-op over the shared connection.
@@ -411,8 +395,3 @@ pub fn askpass_main(account: &str) -> ! {
     }
 }
 
-/// Live sessions by server id.
-#[derive(Default)]
-pub struct Sessions {
-    pub map: HashMap<uuid::Uuid, Arc<Session>>,
-}

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 pub mod alerts;
 pub mod backup;
+pub mod craftit;
 pub mod deployments;
 pub mod docker;
 pub mod files;
@@ -36,6 +37,7 @@ pub fn make(section: Section, ctx: Ctx, window: &mut Window, cx: &mut App) -> An
         Section::Logs => cx.new(|cx| logs::LogsView::new(ctx, window, cx)).into(),
         Section::Docker => cx.new(|cx| docker::DockerView::new(ctx, window, cx)).into(),
         Section::Pm2 => cx.new(|cx| pm2::Pm2View::new(ctx, window, cx)).into(),
+        Section::Craftit => cx.new(|cx| craftit::CraftitView::new(ctx, window, cx)).into(),
         Section::Deployments => cx.new(|cx| deployments::DeploymentsView::new(ctx, window, cx)).into(),
         Section::Updates => cx.new(|cx| updates::UpdatesView::new(ctx, window, cx)).into(),
         Section::Backup => cx.new(|cx| backup::BackupView::new(ctx, window, cx)).into(),
@@ -102,6 +104,55 @@ pub fn sudo_exec<V: 'static>(
             });
         }
         other => done(v, other, cx),
+    })
+    .detach();
+}
+
+/// Makes sure root commands will work before a multi-step job starts:
+/// tries sudo, asks for the password once if needed (kept for the session and
+/// in the Keychain), then calls `then` with whether sudo is usable.
+pub fn ensure_sudo<V: 'static>(cx: &mut Context<V>, session: &Arc<Session>, then: impl FnOnce(&mut V, bool, &mut Context<V>) + 'static) {
+    if session.server.user == "root" {
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |v, cx| then(v, true, cx));
+        });
+        return;
+    }
+    let s = session.clone();
+    let s2 = session.clone();
+    crate::remote::run(cx, move || s.exec_sudo("true"), move |v: &mut V, out, cx: &mut Context<V>| match out {
+        Ok(o) if o.ok() => then(v, true, cx),
+        Ok(o) if needs_sudo_password(&o) => {
+            let weak = cx.entity().downgrade();
+            let then = std::cell::RefCell::new(Some(then));
+            let Some(window) = cx.active_window() else { return };
+            let body = format!("Some steps run as root on {}. Enter the sudo password for {}; Rigs keeps it in your Keychain.", s2.server.name, s2.server.user);
+            cx.defer(move |cx| {
+                let _ = window.update(cx, move |_, window, cx| {
+                    crate::overlay::prompt(window, cx, "Administrator password", body, "Password", "", true, "Continue", move |pw, _, cx| {
+                        s2.set_sudo_password(Some(pw.clone()));
+                        let (s3, s4) = (s2.clone(), s2.clone());
+                        if let (Some(then), Some(view)) = (then.borrow_mut().take(), weak.upgrade()) {
+                            view.update(cx, |_, cx| {
+                                crate::remote::run(cx, move || s3.exec_sudo("true"), move |v: &mut V, out, cx: &mut Context<V>| {
+                                    let ok = matches!(&out, Ok(o) if o.ok());
+                                    if ok {
+                                        let _ = crate::keychain::set(&s4.server.id.to_string(), "sudo", &pw);
+                                    } else {
+                                        s4.set_sudo_password(None);
+                                        crate::overlay::err(cx, "That sudo password was not accepted.");
+                                    }
+                                    then(v, ok, cx)
+                                })
+                                .detach();
+                            });
+                        }
+                    });
+                });
+            });
+        }
+        _ => then(v, false, cx),
     })
     .detach();
 }

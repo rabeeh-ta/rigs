@@ -1,4 +1,5 @@
-//! Herdr's look, ported: the four shipped palettes (graphite, ink, moss, paper),
+//! Herdr's look, ported: its palettes (Rigs offers graphite as Dark, paper as
+//! Light) plus Dracula,
 //! `resolve()` from herdr-app `src/settings.rs` that derives chrome/canvas/popover
 //! from a terminal palette, and `palette()` from `defaults/frame/settings/ui.js`
 //! that derives the card/control/rail colours its settings pages use.
@@ -67,10 +68,44 @@ pub const PAPER: Palette = Palette {
     ],
 };
 
-pub const PRESETS: [Palette; 4] = [GRAPHITE, INK, MOSS, PAPER];
+/// Dracula Classic, from the official spec (spec.draculatheme.com and
+/// draculatheme.com/spec): standard and ANSI palettes.
+pub const DRACULA: Palette = Palette {
+    name: "dracula",
+    background: 0x282a36,
+    foreground: 0xf8f8f2,
+    selection: 0x44475a,
+    cursor: Some(0xf8f8f2),
+    // working = orange, blocked = red, done = purple.
+    status: [0xffb86c, 0xff5555, 0xbd93f9],
+    ansi: [
+        0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2, 0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff,
+        0xff92df, 0xa4ffff, 0xffffff,
+    ],
+};
 
+/// The themes Settings offers: (stored name, label).
+pub const THEMES: [(&str, &str); 3] = [("dark", "Dark"), ("light", "Light"), ("dracula", "Dracula")];
+
+/// Resolves a stored theme name. Herdr's older palette names still load:
+/// its dark palettes map to Dark and "paper" to Light.
 pub fn preset(name: &str) -> Palette {
-    PRESETS.iter().copied().find(|p| p.name == name).unwrap_or(GRAPHITE)
+    match name {
+        "light" | "paper" => PAPER,
+        "dracula" => DRACULA,
+        "ink" => INK,
+        "moss" => MOSS,
+        _ => GRAPHITE,
+    }
+}
+
+/// The stored name for `name`, folding the retired Herdr names.
+pub fn canonical(name: &str) -> &'static str {
+    match name {
+        "light" | "paper" => "light",
+        "dracula" => "dracula",
+        _ => "dark",
+    }
 }
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -106,7 +141,9 @@ fn hexa(c: u32, a: f32) -> Hsla {
     h
 }
 
-/// Every colour Rigs paints with. Names follow Herdr's theme keys.
+/// Every colour Rigs paints with. Names follow Herdr's theme keys; the full
+/// palette is kept even where Rigs doesn't use a key yet.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
@@ -255,10 +292,6 @@ impl Theme {
             warn: hex(readable(working)),
         }
     }
-
-    pub fn get(cx: &App) -> &Theme {
-        cx.global::<Theme>()
-    }
 }
 
 /// `color` at `alpha` (Herdr writes these as `#rrggbb1a` suffixes).
@@ -272,5 +305,56 @@ pub const MONO: &str = "JetBrains Mono";
 pub const SANS: &str = "Geist";
 
 pub fn install(cx: &mut App, palette_name: &str) {
-    cx.set_global(Theme::from_palette(&preset(palette_name)));
+    let p = preset(palette_name);
+    let mut t = Theme::from_palette(&p);
+    if p.name == "dracula" {
+        t.dracula();
+    }
+    cx.set_global(t);
+}
+
+impl Theme {
+    /// Dracula's own UI shades instead of the derived ones: the spec's
+    /// background variants for surfaces, Comment for quiet text, Purple as
+    /// the accent, and the standard Green/Orange/Red for status.
+    fn dracula(&mut self) {
+        const BG: u32 = 0x282a36;
+        const LIGHT: u32 = 0x343746;
+        const LIGHTER: u32 = 0x424450;
+        const DARK: u32 = 0x21222c;
+        const DARKER: u32 = 0x191a21;
+        const SELECTION: u32 = 0x44475a;
+        const COMMENT: u32 = 0x6272a4;
+        const PURPLE: u32 = 0xbd93f9;
+        self.chrome = hex(DARK);
+        self.canvas = hex(DARKER);
+        self.rail = hex(DARK);
+        self.popover = hex(LIGHT);
+        self.raised = hex(LIGHTER);
+        self.card = hex(mix(BG, LIGHT, 0.55));
+        self.control = hex(LIGHT);
+        self.control_hover = hex(LIGHTER);
+        self.subtle_border = hex(mix(BG, SELECTION, 0.55));
+        self.nav_active = hex(SELECTION);
+        self.nav_hover = hex(LIGHT);
+        self.row_hover = hex(mix(BG, LIGHT, 0.8));
+        self.selection = hex(SELECTION);
+        self.switch_off = hex(SELECTION);
+        self.switch_off_hover = hex(mix(SELECTION, COMMENT, 0.3));
+        self.chrome_dim = hex(COMMENT);
+        // Comment is too faint for small labels on the card; lift it a little.
+        self.dim = hex(mix(COMMENT, 0xf8f8f2, 0.22));
+        self.muted = hex(mix(COMMENT, 0xf8f8f2, 0.55));
+        self.accent = hex(PURPLE);
+        self.accent_foreground = hex(BG);
+        self.ring = hex(PURPLE);
+        self.success = hex(0x50fa7b);
+        self.warn = hex(0xffb86c);
+        self.danger = hex(0xff5555);
+        self.danger_fill = hex(mix(0xff5555, 0, 0.38));
+        self.working = hex(0xffb86c);
+        self.done = hex(PURPLE);
+        self.blocked = hex(0xff5555);
+        self.idle = hex(COMMENT);
+    }
 }

@@ -166,7 +166,7 @@ impl Home {
             .collect();
             ui::card(t, rows).into_any_element()
         } else {
-            h_flex().flex_wrap().gap(px(12.)).children(servers.iter().map(|s| self.server_card(t, s, live.get(&s.id).copied()))).into_any_element()
+            div().grid().grid_cols(3).gap(px(12.)).children(servers.iter().map(|s| self.server_card(t, s, live.get(&s.id).copied()))).into_any_element()
         };
 
         v_flex()
@@ -190,7 +190,7 @@ impl Home {
         let (border, hover) = (t.subtle_border, t.border);
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
-            .w(px(320.))
+            .min_w_0()
             .rounded(px(10.))
             .border_1()
             .border_color(border)
@@ -283,7 +283,7 @@ impl Home {
                     .when_some(live, |d, c| d.child(ui::dot(c, 6.))),
             )
             .child(div().flex_1().text_size(px(12.)).font_family(MONO).text_color(t.muted).child(format!("{}:{}", s.address(), s.port)))
-            .child(div().w(px(110.)).child(s.kind.clone().map(|k| kind_pill(t, &k).into_any_element()).unwrap_or_else(|| div().text_size(px(12.)).text_color(t.dim).child("—").into_any_element())))
+            .child(div().w(px(110.)).flex().child(s.kind.clone().map(|k| kind_pill(t, &k).into_any_element()).unwrap_or_else(|| div().text_size(px(12.)).text_color(t.dim).child("—").into_any_element())))
             .child(div().w(px(110.)).text_size(px(12.)).text_color(t.dim).child(s.last_connected.map(ui::ago).unwrap_or_else(|| "Never".into())))
             .child(
                 h_flex()
@@ -437,7 +437,8 @@ impl Home {
 
     fn render_settings(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let s = model::settings(cx);
-        let palettes: Vec<(String, &str)> = vec![("graphite".into(), "Graphite"), ("ink".into(), "Ink"), ("moss".into(), "Moss"), ("paper".into(), "Paper")];
+        let palettes: Vec<(String, &str)> = crate::theme::THEMES.iter().map(|(n, l)| (n.to_string(), *l)).collect();
+        let current = crate::theme::canonical(&s.palette).to_owned();
         let toggle = |id: &'static str, on: bool, f: fn(&mut crate::store::Settings)| ui::toggle(t, id, on, move |_, _, cx| model::update_settings(cx, f)).into_any_element();
         v_flex()
             .gap(px(22.))
@@ -449,9 +450,9 @@ impl Home {
                 vec![ui::row(
                     t,
                     "Theme",
-                    Some("Herdr's palettes.".into()),
+                    Some("Dark and Light are graphite and paper; Dracula follows the official Dracula spec.".into()),
                     Some(
-                        ui::segmented(t, "palette", &palettes, &s.palette, |v, window, cx| {
+                        ui::segmented(t, "palette", &palettes, &current, |v, window, cx| {
                             crate::theme::install(cx, &v);
                             model::update_settings(cx, |s| s.palette = v);
                             window.refresh();

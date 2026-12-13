@@ -6,6 +6,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_base::input::{InputEditorStyle, InputState};
 use gpui_base::{Input, InputBase, h_flex, v_flex};
+use std::rc::Rc;
 use std::time::Duration;
 
 pub type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -161,6 +162,28 @@ pub fn icon_button(t: &Theme, id: impl Into<ElementId>, name: &'static str, tip:
         .on_click(f)
 }
 
+/// Looks like `icon_button` but has no handlers of its own, so a popover
+/// (`ui::menu`) around it receives the click. Use it as a menu trigger.
+pub fn icon_trigger(t: &Theme, name: &'static str, open: bool) -> Div {
+    let hover = t.control_hover;
+    div()
+        .size(px(26.))
+        .flex_none()
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(open, |d| d.bg(hover))
+        .hover(move |s| s.bg(hover))
+        .child(icon(name, 14., t.dim))
+}
+
+/// Rigs' app icon, small, for the window chrome.
+pub fn logo(size: f32) -> Img {
+    img("brand/icon.png").size(px(size)).flex_none()
+}
+
 pub struct Tip(pub SharedString);
 
 impl Render for Tip {
@@ -229,6 +252,132 @@ pub fn segmented<V: Clone + PartialEq + 'static>(
             .on_click(move |_, w, cx| select(v.clone(), w, cx))
             .child(label.to_string())
     }))
+}
+
+/// A compact dropdown: a small trigger button showing the current choice and a
+/// popover list. `prefix` labels the trigger ("lines", "since"…).
+pub fn dropdown<V: Clone + PartialEq + 'static>(
+    t: &Theme,
+    id: impl Into<SharedString>,
+    prefix: Option<&str>,
+    options: Vec<(V, String)>,
+    current: &V,
+    pick: impl Fn(V, &mut Window, &mut App) + 'static,
+) -> gpui_base::Popover {
+    let id: SharedString = id.into();
+    let label = options.iter().find(|(v, _)| v == current).map(|(_, l)| l.clone()).unwrap_or_default();
+    let prefix = prefix.map(|p| p.to_owned());
+    let t2 = t.clone();
+    let tt = t.clone();
+    let current = current.clone();
+    let pick = std::rc::Rc::new(pick);
+    gpui_base::Popover::new(ElementId::Name(id.clone()))
+        .anchor(Anchor::TopLeft)
+        .offset(px(4.))
+        .trigger_with(move |open, _, _| {
+            h_flex()
+                .h(px(26.))
+                .px(px(8.))
+                .gap(px(5.))
+                .items_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if open { tt.ring } else { tt.subtle_border })
+                .bg(tt.control)
+                .cursor_pointer()
+                .text_size(px(12.))
+                .when_some(prefix.clone(), |d, p| d.child(div().text_color(tt.dim).child(p)))
+                .child(div().text_color(tt.foreground).font_weight(FontWeight::MEDIUM).child(label.clone()))
+                .child(icon("chevron-down", 12., tt.dim))
+                .into_any_element()
+        })
+        .content(move |state, _, cx| {
+            let t = t2.clone();
+            let entity = cx.entity().downgrade();
+            v_flex()
+                .min_w(px(140.))
+                .p(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.popover)
+                .shadow_lg()
+                .children(options.iter().enumerate().map(|(i, (v, l))| {
+                    let selected = *v == current;
+                    let v = v.clone();
+                    let pick = pick.clone();
+                    let entity = entity.clone();
+                    let hover = t.hover;
+                    h_flex()
+                        .id(("opt", i))
+                        .h(px(26.))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .text_size(px(12.5))
+                        .text_color(if selected { t.foreground } else { t.muted })
+                        .child(div().flex_1().child(l.clone()))
+                        .when(selected, |d| d.child(icon("check", 12., t.accent)))
+                        .on_click(move |_, window, cx| {
+                            pick(v.clone(), window, cx);
+                            let _ = entity.update(cx, |s, cx| s.dismiss(window, cx));
+                        })
+                }))
+                .map(|d| { let _ = state; d })
+        })
+}
+
+/// A popover menu of actions behind any trigger (icon button, "…").
+pub fn menu(
+    t: &Theme,
+    id: impl Into<SharedString>,
+    trigger: impl Fn(bool) -> AnyElement + 'static,
+    items: Vec<(&'static str, String, bool, Rc<dyn Fn(&mut Window, &mut App)>)>,
+) -> gpui_base::Popover {
+    let id: SharedString = id.into();
+    let t2 = t.clone();
+    gpui_base::Popover::new(ElementId::Name(id))
+        .anchor(Anchor::TopRight)
+        .offset(px(4.))
+        .trigger_with(move |open, _, _| trigger(open))
+        .content(move |_, _, cx| {
+            let t = t2.clone();
+            let entity = cx.entity().downgrade();
+            v_flex()
+                .min_w(px(180.))
+                .p(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.popover)
+                .shadow_lg()
+                .children(items.iter().enumerate().map(|(i, (icon_name, label, danger, action))| {
+                    let action = action.clone();
+                    let entity = entity.clone();
+                    let hover = t.hover;
+                    let color = if *danger { t.danger } else { t.foreground };
+                    h_flex()
+                        .id(("mi", i))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .text_size(px(12.5))
+                        .text_color(color)
+                        .child(icon(icon_name, 13., color))
+                        .child(label.clone())
+                        .on_click(move |_, window, cx| {
+                            let _ = entity.update(cx, |s, cx| s.dismiss(window, cx));
+                            action(window, cx);
+                        })
+                }))
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -420,6 +569,22 @@ pub fn gauge(t: &Theme, frac: f32, color: Hsla, size: f32, stroke: f32) -> impl 
     .size(px(size))
 }
 
+/// Scales raw samples to 0..=1 for `sparkline`, so small changes stay visible
+/// and a flat series sits mid-height instead of filling the whole chart.
+pub fn spark_scale(v: &[f32]) -> Vec<f32> {
+    let hi = v.iter().cloned().fold(f32::MIN, f32::max);
+    let lo = v.iter().cloned().fold(f32::MAX, f32::min);
+    if v.is_empty() || !hi.is_finite() {
+        return vec![];
+    }
+    // At least 10% of the peak as the span, centred on the data.
+    let span = (hi - lo).max(hi.abs() * 0.1).max(1e-6);
+    let mid = (hi + lo) / 2.;
+    let base = mid - span / 2. - span * 0.1;
+    let span = span * 1.2;
+    v.iter().map(|x| ((x - base) / span).clamp(0., 1.)).collect()
+}
+
 /// A sparkline of recent samples (0..=1).
 pub fn sparkline(samples: Vec<f32>, color: Hsla, w: f32, h: f32) -> impl IntoElement {
     canvas(
@@ -561,27 +726,36 @@ pub fn th(t: &Theme, label: impl Into<SharedString>) -> Div {
     div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(t.dim).whitespace_nowrap().child(label.into())
 }
 
-/// A stat tile: big number, label, optional icon.
+/// A stat tile in the shared `tile` style: `label` above `value`, `sub` as the hint.
 pub fn stat(t: &Theme, value: impl Into<SharedString>, label: impl Into<SharedString>, sub: impl Into<SharedString>, color: Hsla, icon_name: &str) -> Div {
+    let label: SharedString = label.into();
+    tile(t, icon_name, color, &label, value, sub)
+}
+
+/// The summary tile every section's stat row uses: icon chip, small label,
+/// value, one-line hint. Tiles in a row share the width equally.
+pub fn tile(t: &Theme, icon_name: &str, color: Hsla, label: &str, value: impl Into<SharedString>, hint: impl Into<SharedString>) -> Div {
     h_flex()
         .flex_1()
+        .flex_basis(px(0.))
         .min_w(px(150.))
-        .gap(px(12.))
-        .px(px(14.))
-        .py(px(12.))
+        .gap(px(11.))
+        .px(px(13.))
+        .py(px(10.))
         .rounded(px(8.))
         .border_1()
         .border_color(t.subtle_border)
         .bg(t.card)
         .items_center()
-        .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(value.into()))
+        .child(div().size(px(30.)).flex_none().rounded(px(7.)).bg(alpha(color, 0.12)).flex().items_center().justify_center().child(icon(icon_name, 15., color)))
         .child(
             v_flex()
-                .flex_grow(1.)
-                .child(div().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(t.dim).child(label.into()))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(sub.into())),
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(t.dim).child(label.to_uppercase()))
+                .child(div().truncate().text_size(px(17.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child(value.into()))
+                .child(div().truncate().text_size(px(11.5)).text_color(t.muted).child(hint.into())),
         )
-        .child(icon(icon_name, 18., alpha(color, 0.8)))
 }
 
 /// Human byte sizes (1024 base, like `ls -h`).
@@ -636,6 +810,14 @@ pub fn avatar(t: &Theme, name: &str, size: f32) -> Div {
         .justify_center()
         .text_size(px(size * 0.6))
         .font_weight(FontWeight::BOLD)
-        .text_color(t.accent_foreground)
+        .text_color(on_color(avatar_color(t, name)))
         .child(letter)
+}
+
+/// Readable text on a solid `bg`: near-black on light colours, white on dark.
+pub fn on_color(bg: Hsla) -> Hsla {
+    let c = bg.to_rgb();
+    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let l = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    if l > 0.2 { gpui::hsla(0., 0., 0.08, 1.) } else { gpui::hsla(0., 0., 1., 1.) }
 }

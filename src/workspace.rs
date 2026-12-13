@@ -21,6 +21,7 @@ pub enum Section {
     Logs,
     Docker,
     Pm2,
+    Craftit,
     Deployments,
     Updates,
     Backup,
@@ -29,13 +30,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Section::Overview,
         Section::Terminal,
         Section::Files,
         Section::Logs,
         Section::Docker,
         Section::Pm2,
+        Section::Craftit,
         Section::Deployments,
         Section::Updates,
         Section::Backup,
@@ -51,6 +53,7 @@ impl Section {
             Section::Logs => "Logs",
             Section::Docker => "Docker",
             Section::Pm2 => "PM2",
+            Section::Craftit => "Craftit",
             Section::Deployments => "Deployments",
             Section::Updates => "OS Updates",
             Section::Backup => "Backup",
@@ -67,6 +70,7 @@ impl Section {
             Section::Logs => "scroll-text",
             Section::Docker => "container",
             Section::Pm2 => "activity",
+            Section::Craftit => "boxes",
             Section::Deployments => "rocket",
             Section::Updates => "package-check",
             Section::Backup => "archive-restore",
@@ -91,8 +95,11 @@ pub struct HostInfo {
     pub tz: String,
     /// server epoch − local epoch, seconds, at connect time.
     pub clock_skew: i64,
-    pub sudo: Option<bool>,
+    /// "yes" (root or passwordless sudo), "password" (sudo with a password), "no", or "" before the probe.
+    pub sudo: String,
     pub os_id: String,
+    /// CraftIt runs here (/var/lib/craftit exists).
+    pub craftit: bool,
 }
 
 pub struct Workspace {
@@ -112,7 +119,8 @@ echo "===OS==="; (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" && echo "
 echo "===KERNEL==="; uname -srm
 echo "===TZ==="; (timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || date +%Z) | head -1
 echo "===EPOCH==="; date +%s
-echo "===SUDO==="; if [ "$(id -u)" = 0 ]; then echo yes; elif sudo -n true 2>/dev/null; then echo yes; elif id -nG 2>/dev/null | grep -qwE 'sudo|wheel|admin'; then echo password; else echo no; fi"#;
+echo "===SUDO==="; if [ "$(id -u)" = 0 ]; then echo yes; elif sudo -n true 2>/dev/null; then echo yes; elif id -nG 2>/dev/null | grep -qwE 'sudo|wheel|admin'; then echo password; else echo no; fi
+echo "===CRAFTIT==="; [ -d /var/lib/craftit ] && echo yes"#;
 
 impl Workspace {
     pub fn new(server: Server, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -139,20 +147,34 @@ impl Workspace {
     }
 
     pub fn connect(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        tracing::debug!("connecting to {}", self.server.name);
         self.conn = Conn::Connecting;
         self.lost = false;
         self.views.clear();
         let server = self.server.clone();
         let id = server.id;
+        let local = crate::store::now();
+        // Read the host facts before showing any section, so every section
+        // starts with the server's time zone, OS and sudo mode.
         let t = remote::run(
             cx,
-            move || Session::connect(server),
+            move || {
+                let t0 = Instant::now();
+                let session = Session::connect(server)?;
+                let t1 = t0.elapsed();
+                let info = session.exec_timeout(HOST_SCRIPT, std::time::Duration::from_secs(20)).ok();
+                tracing::debug!("connected in {:?}, host info in {:?}", t1, t0.elapsed() - t1);
+                anyhow::Ok((session, info))
+            },
             move |w: &mut Workspace, result, cx| match result {
-                Ok(session) => {
+                Ok((session, info)) => {
+                    tracing::debug!("connection applied to the view");
+                    if let Some(out) = info {
+                        w.apply_host_info(&out.stdout, local);
+                    }
                     w.conn = Conn::Connected(session.clone());
                     w.connected_at = Some(Instant::now());
                     crate::model::touch_connected(cx, id);
-                    w.load_host_info(session, cx);
                     w.start_health(cx);
                 }
                 Err(e) => w.conn = Conn::Failed(format!("{e:#}")),
@@ -161,26 +183,21 @@ impl Workspace {
         self.tasks = vec![t];
     }
 
-    fn load_host_info(&mut self, session: Arc<Session>, cx: &mut Context<Self>) {
-        let local = crate::store::now();
-        let t = remote::exec(cx, &session, HOST_SCRIPT, move |w: &mut Workspace, out, _| {
-            let Ok(out) = out else { return };
-            let s = remote::sections(&out.stdout);
-            let get = |k: &str| s.get(k).map(|v| v.trim().to_owned()).unwrap_or_default();
-            let mut os = get("OS").lines().map(str::to_owned).collect::<Vec<_>>();
-            w.info.os_id = if os.len() > 1 { os.pop().unwrap_or_default() } else { String::new() };
-            w.info.os = os.first().cloned().unwrap_or_default();
-            w.info.hostname = get("HOST");
-            w.info.kernel = get("KERNEL");
-            w.info.tz = get("TZ");
-            w.info.clock_skew = get("EPOCH").parse::<i64>().map(|e| e - local).unwrap_or(0);
-            w.info.sudo = match get("SUDO").as_str() {
-                "yes" => Some(true),
-                "password" => Some(session_has_password(&w.conn)),
-                _ => Some(false),
-            };
-        });
-        self.tasks.push(t);
+    fn apply_host_info(&mut self, stdout: &str, local: i64) {
+        let s = remote::sections(stdout);
+        let get = |k: &str| s.get(k).map(|v| v.trim().to_owned()).unwrap_or_default();
+        let mut os = get("OS").lines().map(str::to_owned).collect::<Vec<_>>();
+        self.info.os_id = if os.len() > 1 { os.pop().unwrap_or_default() } else { String::new() };
+        self.info.os = os.first().cloned().unwrap_or_default();
+        self.info.hostname = get("HOST");
+        self.info.kernel = get("KERNEL");
+        self.info.tz = get("TZ");
+        self.info.clock_skew = get("EPOCH").parse::<i64>().map(|e| e - local).unwrap_or(0);
+        self.info.craftit = get("CRAFTIT") == "yes";
+        self.info.sudo = match get("SUDO").trim() {
+            s @ ("yes" | "password") => s.to_owned(),
+            _ => "no".to_owned(),
+        };
     }
 
     fn start_health(&mut self, cx: &mut Context<Self>) {
@@ -237,13 +254,12 @@ impl Workspace {
         Some(v)
     }
 
-    pub fn status(&self) -> (Hsla, &'static str) {
-        let t_ok = |c: Hsla| c;
+    pub fn status_label(&self) -> &'static str {
         match &self.conn {
-            Conn::Connecting => (t_ok(gpui::yellow()), "Connecting"),
-            Conn::Connected(_) if self.lost => (t_ok(gpui::red()), "Connection lost"),
-            Conn::Connected(_) => (t_ok(gpui::green()), "Connected"),
-            Conn::Failed(_) => (t_ok(gpui::red()), "Not connected"),
+            Conn::Connecting => "Connecting",
+            Conn::Connected(_) if self.lost => "Connection lost",
+            Conn::Connected(_) => "Connected",
+            Conn::Failed(_) => "Not connected",
         }
     }
 
@@ -262,7 +278,7 @@ impl Workspace {
         jiff::Timestamp::from_second(now).map(|ts| ts.to_zoned(tz).strftime("%b %-d, %H:%M:%S").to_string()).unwrap_or_default()
     }
 
-    fn render_top(&self, t: &crate::theme::Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_top(&self, t: &crate::theme::Theme, _cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.section;
         let connected = matches!(self.conn, Conn::Connected(_));
         let uptime = self.connected_at.map(|c| ui::duration(c.elapsed().as_secs())).unwrap_or_default();
@@ -294,7 +310,8 @@ impl Workspace {
                     })
                     .child(self.server.address()),
             )
-            .when(self.info.sudo == Some(true), |d| d.child(ui::pill(t, "SUDO", Tone::Danger)))
+            .when(self.info.sudo == "yes", |d| d.child(ui::pill(t, "SUDO", Tone::Danger)))
+            .when(self.info.sudo == "password", |d| d.child(ui::pill(t, "SUDO · PASSWORD", Tone::Warn)))
             .child(div().flex_grow(1.))
             .when(connected, |d| {
                 d.child(
@@ -317,19 +334,10 @@ impl Workspace {
                     .items_center()
                     .bg(crate::theme::alpha(self.status_color(t), 0.12))
                     .child(ui::dot(self.status_color(t), 6.))
-                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(self.status_color(t)).child(self.status().1.to_uppercase())),
+                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(self.status_color(t)).child(self.status_label().to_uppercase())),
             )
             .child(ui::icon_button(t, "disconnect", "power", "Disconnect", move |_, _, cx| crate::model::close_server(cx, id)))
-            .when(!connected, |d| d)
-            .map(|d| {
-                let _ = cx;
-                d
-            })
     }
-}
-
-fn session_has_password(conn: &Conn) -> bool {
-    matches!(conn, Conn::Connected(s) if s.has_sudo_password())
 }
 
 impl Render for Workspace {

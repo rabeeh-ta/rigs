@@ -125,7 +125,11 @@ impl RigsApp {
                 .when(open, |d| d.child(ui::icon(if folded { "chevron-right" } else { "chevron-down" }, 12., t.chrome_dim)));
             list.push(row.into_any_element());
             if open && !folded {
+                let craftit = m.workspaces.get(&id).is_some_and(|w| w.read(cx).info.craftit);
                 for section in Section::ALL {
+                    if section == Section::Craftit && !craftit {
+                        continue;
+                    }
                     let active = active_server && sec == Some(section);
                     list.push(
                         Self::nav_item(t, SharedString::from(format!("sec-{id}-{section:?}")), section.icon(), section.label(), active, 14., None)
@@ -157,7 +161,7 @@ impl RigsApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(h_flex().gap(px(6.)).items_center().child(ui::icon("server-cog", 14., t.muted)).child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child("Rigs")))
+                    .child(h_flex().gap(px(5.)).items_center().child(ui::logo(20.)).child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child("Rigs")))
                     .child(ui::icon_button(t, "hide-sidebar", "panel-left", "Hide sidebar  ⌘\\", |_, _, cx| model::update_settings(cx, |s| s.sidebar_collapsed = true))),
             )
             .child(

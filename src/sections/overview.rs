@@ -90,7 +90,7 @@ impl OverviewView {
                 v.fetch(cx);
             }
         });
-        let mut v = OverviewView {
+        let v = OverviewView {
             ctx,
             loaded: false,
             error: None,
@@ -286,62 +286,67 @@ impl OverviewView {
 
     fn card(&self, t: &Theme, id: &'static str, icon: &'static str, kicker: &str, title: &str, frac: f32, caption: &str, action: Option<AnyElement>, hist: Option<Vec<f32>>, footer: Vec<(String, String)>, bottom: AnyElement) -> impl IntoElement {
         let color = ui::load_color(t, frac);
+        // Header, then gauge beside the key figures, then the trend, then a
+        // bottom bar pinned to the card's base so side-by-side cards line up.
         v_flex()
             .id(id)
             .flex_1()
+            .flex_basis(px(0.))
             .min_w(px(260.))
             .rounded(px(10.))
             .border_1()
             .border_color(t.subtle_border)
             .bg(t.card)
+            .overflow_hidden()
             .child(
                 h_flex()
                     .px(px(14.))
                     .pt(px(12.))
                     .gap(px(10.))
                     .items_center()
-                    .child(div().size(px(28.)).rounded(px(7.)).bg(alpha(color, 0.12)).flex().items_center().justify_center().child(ui::icon(icon, 14., color)))
+                    .child(div().size(px(26.)).flex_none().rounded(px(7.)).bg(alpha(color, 0.12)).flex().items_center().justify_center().child(ui::icon(icon, 13., color)))
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .child(div().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(t.dim).child(kicker.to_uppercase()))
-                            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child(title.to_owned())),
+                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child(title.to_owned())),
                     )
                     .when_some(action, |d, a| d.child(a)),
             )
             .child(
-                div()
-                    .relative()
-                    .h(px(150.))
-                    .flex()
+                h_flex()
+                    .px(px(14.))
+                    .pt(px(12.))
+                    .gap(px(16.))
                     .items_center()
-                    .justify_center()
-                    .child(ui::gauge(t, frac, color, 140., 10.))
                     .child(
-                        v_flex()
-                            .absolute()
-                            .inset_0()
-                            .items_center()
-                            .justify_center()
-                            .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child(if self.loaded { format!("{:.1}%", frac * 100.) } else { "—".into() }))
-                            .child(div().text_size(px(11.)).text_color(t.dim).child(caption.to_owned())),
-                    ),
+                        div()
+                            .relative()
+                            .size(px(92.))
+                            .flex_none()
+                            .child(ui::gauge(t, frac, color, 92., 7.))
+                            .child(
+                                v_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child(if self.loaded { format!("{:.1}%", frac * 100.) } else { "—".into() }))
+                                    .child(div().text_size(px(10.)).text_color(t.dim).child(caption.to_owned())),
+                            ),
+                    )
+                    .child(v_flex().flex_1().min_w_0().gap(px(6.)).children(footer.into_iter().map(|(k, v)| {
+                        h_flex()
+                            .gap(px(8.))
+                            .justify_between()
+                            .text_size(px(12.))
+                            .child(div().flex_none().text_color(t.muted).child(k))
+                            .child(div().min_w_0().truncate().font_family(MONO).text_color(t.foreground).child(v))
+                    }))),
             )
-            .when_some(hist, |d, h| d.child(div().px(px(14.)).child(ui::sparkline(h, color, 0., 32.).into_any_element())))
-            .child(
-                v_flex()
-                    .mt_auto()
-                    .mx(px(12.))
-                    .mb(px(12.))
-                    .p(px(10.))
-                    .gap(px(5.))
-                    .rounded(px(8.))
-                    .bg(t.control)
-                    .children(footer.into_iter().map(|(k, v)| {
-                        h_flex().justify_between().text_size(px(12.)).child(div().text_color(t.muted).child(k)).child(div().font_family(MONO).text_color(t.foreground).child(v))
-                    }))
-                    .child(bottom),
-            )
+            .child(div().px(px(14.)).pt(px(12.)).h(px(40.)).when_some(hist, |d, h| d.child(ui::sparkline(h, color, 0., 28.).into_any_element())))
+            .child(div().mt_auto().px(px(14.)).py(px(8.)).border_t_1().border_color(t.subtle_border).child(bottom))
     }
 }
 
@@ -358,7 +363,7 @@ impl Render for OverviewView {
                 .child(
                     v_flex()
                         .gap(px(14.))
-                        .child(h_flex().gap(px(12.)).children((0..3).map(|_| ui::skeleton(&t, relative(1.).into(), 320.).flex_1())))
+                        .child(h_flex().gap(px(12.)).children((0..3).map(|_| ui::skeleton(&t, relative(1.).into(), 232.).flex_1())))
                         .child(ui::skeleton(&t, relative(1.).into(), 240.)),
                 )
                 .into_any_element();
@@ -384,11 +389,10 @@ impl Render for OverviewView {
             Some(self.cpu_hist.iter().copied().collect()),
             vec![
                 ("Cores".into(), self.cores.to_string()),
-                ("Load average".into(), format!("{:.2}  {:.2}  {:.2}", self.load[0], self.load[1], self.load[2])),
+                ("Load".into(), format!("{:.2} {:.2} {:.2}", self.load[0], self.load[1], self.load[2])),
                 ("Uptime".into(), ui::duration(self.uptime)),
             ],
             h_flex()
-                .pt(px(4.))
                 .justify_between()
                 .items_center()
                 .child(ui::pill(&t, format!("{:.0}% of {} cores busy (1m)", load_frac * 100., self.cores), if load_frac > 1. { Tone::Danger } else if load_frac > 0.7 { Tone::Warn } else { Tone::Muted }))
@@ -415,11 +419,10 @@ impl Render for OverviewView {
             Some(self.mem_hist.iter().copied().collect()),
             vec![
                 ("Used".into(), format!("{} / {}", ui::bytes(m.total - m.avail), ui::bytes(m.total))),
-                ("Available".into(), ui::bytes(m.avail)),
                 ("Buffers / cache".into(), ui::bytes(m.buffers + m.cached)),
                 ("Swap".into(), if m.swap_total > 0. { format!("{} / {}", ui::bytes(m.swap_total - m.swap_free), ui::bytes(m.swap_total)) } else { "None".into() }),
             ],
-            h_flex().pt(px(4.)).justify_end().child(alert_btn("mem-alert")).into_any_element(),
+            h_flex().items_center().child(div().text_size(px(11.)).text_color(t.dim).child(format!("{} available", ui::bytes(m.avail)))).child(div().flex_1()).child(alert_btn("mem-alert")).into_any_element(),
         );
         let disk_card = self.card(
             &t,
@@ -440,10 +443,10 @@ impl Render for OverviewView {
             ),
             None,
             match &root {
-                Some(f) => vec![("Used".into(), format!("{} / {}", ui::bytes(f.used), ui::bytes(f.size))), ("Free".into(), ui::bytes(f.size - f.used)), ("Device".into(), format!("{} · {}", f.device, f.kind))],
+                Some(f) => vec![("Used".into(), format!("{} / {}", ui::bytes(f.used), ui::bytes(f.size))), ("Device".into(), f.device.clone()), ("Type".into(), f.kind.clone())],
                 None => vec![("Used".into(), "—".into())],
             },
-            h_flex().pt(px(4.)).justify_end().child(alert_btn("disk-alert")).into_any_element(),
+            h_flex().items_center().child(div().text_size(px(11.)).text_color(t.dim).child(root.as_ref().map(|f| format!("{} free", ui::bytes(f.size - f.used))).unwrap_or_default())).child(div().flex_1()).child(alert_btn("disk-alert")).into_any_element(),
         );
 
         // Network

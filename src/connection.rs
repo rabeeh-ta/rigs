@@ -39,7 +39,6 @@ pub struct ConnectionDialog {
     proxy: Entity<InputState>,
     kind: Option<String>,
     password_on: bool,
-    remember: bool,
     advanced: bool,
     paste_note: Option<(Tone, String)>,
     errors: Vec<String>,
@@ -88,7 +87,6 @@ impl ConnectionDialog {
             key,
             secret,
             proxy,
-            remember: true,
             advanced: s.proxy_command.as_deref().is_some_and(|p| !p.is_empty()),
             paste_note: None,
             errors: vec![],
@@ -636,7 +634,7 @@ fn read_config_file(path: &std::path::Path, home: &std::path::Path, out: &mut Ve
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse_ssh_command;
 
     #[test]
     fn paste_vectors() {

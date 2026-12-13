@@ -7,6 +7,9 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == "brand/icon.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand-64.png"))));
+        }
         Ok(ICONS.iter().find(|(p, _)| *p == path).map(|(_, b)| Cow::Borrowed(*b)))
     }
 

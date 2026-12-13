@@ -140,7 +140,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            palette: "graphite".into(),
+            palette: "dark".into(),
             terminal_font_size: 13.0,
             terminal_scrollback: 10_000,
             terminal_cursor_blink: true,

@@ -32,6 +32,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
 jiff = "0.2"
+sha2 = "0.10"
 alacritty_terminal = "0.25"
 
 [patch.crates-io]

@@ -1,4 +1,5 @@
-//! App-wide overlays: one modal at a time, and a toast stack.
+//! App-wide overlays: a stack of modals (a prompt or confirm opens over a
+//! drawer and closing it returns there), and a toast stack.
 //! Any view can call `confirm`, `prompt`, `open_modal` and `toast`.
 
 use crate::theme::{MONO, alpha};
@@ -11,7 +12,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub struct Overlay {
-    pub modal: Option<AnyView>,
+    /// Open modals, the top one last. Only the top one is shown.
+    stack: Vec<AnyView>,
     pub toasts: Vec<Toast>,
     next: u64,
 }
@@ -27,8 +29,20 @@ struct OverlayHandle(Entity<Overlay>);
 impl Global for OverlayHandle {}
 
 pub fn init(cx: &mut App) -> Entity<Overlay> {
-    let e = cx.new(|_| Overlay { modal: None, toasts: vec![], next: 0 });
+    let e = cx.new(|_| Overlay { stack: vec![], toasts: vec![], next: 0 });
     cx.set_global(OverlayHandle(e.clone()));
+    // Escape closes the top modal, from anywhere in the window.
+    let weak = e.downgrade();
+    cx.intercept_keystrokes(move |ev, _, cx| {
+        if ev.keystroke.key == "escape" && ev.keystroke.modifiers == Modifiers::default() {
+            let _ = weak.update(cx, |o, cx| {
+                if o.stack.pop().is_some() {
+                    cx.notify();
+                }
+            });
+        }
+    })
+    .detach();
     e
 }
 
@@ -38,14 +52,18 @@ fn handle(cx: &App) -> Entity<Overlay> {
 
 pub fn open_modal(cx: &mut App, view: AnyView) {
     handle(cx).update(cx, |o, cx| {
-        o.modal = Some(view);
+        // Keep the stack shallow; a runaway chain shouldn't pile up views.
+        if o.stack.len() >= 4 {
+            o.stack.remove(0);
+        }
+        o.stack.push(view);
         cx.notify();
     });
 }
 
 pub fn close_modal(cx: &mut App) {
     handle(cx).update(cx, |o, cx| {
-        o.modal = None;
+        o.stack.pop();
         cx.notify();
     });
 }
@@ -245,7 +263,7 @@ impl Render for Overlay {
         div()
             .absolute()
             .inset_0()
-            .when_some(self.modal.clone(), |d, m| {
+            .when_some(self.stack.last().cloned(), |d, m| {
                 d.child(
                     div()
                         .id("modal-backdrop")

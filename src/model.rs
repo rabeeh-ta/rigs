@@ -117,7 +117,10 @@ pub fn open_server(window: &mut Window, cx: &mut App, id: Uuid, section: Option<
         None => {
             let Some(server) = server(cx, id) else { return };
             let w = cx.new(|cx| Workspace::new(server, window, cx));
-            m.update(cx, |m, _| {
+            m.update(cx, |m, cx| {
+                // The sidebar and main pane read the workspace's state, so
+                // redraw the app whenever it changes (connected, lost, …).
+                cx.observe(&w, |_, _, cx| cx.notify()).detach();
                 m.workspaces.insert(id, w.clone());
             });
             w
