@@ -11,6 +11,9 @@ pub enum HomePage {
     Servers,
     SshSetup,
     Channels,
+    Scripts,
+    Forwards,
+    Access,
     Settings,
 }
 

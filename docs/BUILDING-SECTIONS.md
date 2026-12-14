@@ -35,8 +35,7 @@ crate, and don't launch the GUI. The lead runs and screenshots the app.
 
 ## Remote servers: safety
 
-The user's servers are in production. `ssh oracle-vm` (Ubuntu 24.04 aarch64,
-runs the Craftit apps) and `ssh replyr-vm` work from the terminal, and you may
+The user's servers are in production. `ssh oracle-vm` (Ubuntu 24.04 aarch64) and `ssh replyr-vm` work from the terminal, and you may
 use them to check that your parsing matches real output. Only run **read-only**
 commands there: `ls`, `cat`, `ps`, `df`, `docker ps`, `pm2 jlist`, `apt list
 --upgradable`, `crontab -l`, `journalctl -n`, and similar. Never install,

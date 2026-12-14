@@ -1803,7 +1803,7 @@ mod tests {
 
     #[test]
     fn levels() {
-        assert!(detect_level(r#"2026-12-13T20:35:50+00:00 host craftit[1]: {"level":"info","msg":"x"}"#) == Some(Level::Inf));
+        assert!(detect_level(r#"2026-12-13T20:35:50+00:00 host myapp[1]: {"level":"info","msg":"x"}"#) == Some(Level::Inf));
         assert_eq!(detect_level(r#"{"level":"error","msg":"x"}"#), Some(Level::Err));
         assert_eq!(detect_level(r#"{"level":30,"msg":"x"}"#), Some(Level::Inf));
         assert_eq!(detect_level("time=1 level=warn msg=x"), Some(Level::Wrn));

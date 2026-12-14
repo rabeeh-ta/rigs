@@ -113,6 +113,7 @@ pub fn frame(t: &crate::theme::Theme, title: impl Into<SharedString>, width: f32
         .overflow_hidden()
         .child(
             h_flex()
+                .flex_none()
                 .px(px(18.))
                 .pt(px(16.))
                 .pb(px(10.))
@@ -121,9 +122,10 @@ pub fn frame(t: &crate::theme::Theme, title: impl Into<SharedString>, width: f32
                 .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(t.foreground).child(title.into()))
                 .child(ui::icon_button(t, "modal-close", "x", "Close", |_, _, cx| close_modal(cx))),
         )
-        .child(div().px(px(18.)).pb(px(14.)).child(body))
+        // The body scrolls when tall, so the title and buttons stay visible.
+        .child(div().id("modal-scroll").flex_1().min_h_0().overflow_y_scroll().px(px(18.)).pb(px(14.)).child(body))
         .when(!footer.is_empty(), |d| {
-            d.child(h_flex().px(px(18.)).py(px(12.)).gap(px(8.)).justify_end().border_t_1().border_color(t.subtle_border).bg(t.card).children(footer))
+            d.child(h_flex().flex_none().px(px(18.)).py(px(12.)).gap(px(8.)).justify_end().border_t_1().border_color(t.subtle_border).bg(t.card).children(footer))
         })
 }
 

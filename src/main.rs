@@ -1,6 +1,7 @@
 //! Rigs: watch and run your servers over SSH. A native macOS app built on
 //! GPUI and Herdr's component kit and theme.
 
+mod access;
 mod app;
 mod assets;
 mod channels;
@@ -10,7 +11,9 @@ mod keychain;
 mod model;
 mod net;
 mod overlay;
+mod forwards;
 mod remote;
+mod scripts;
 mod sections;
 mod ssh;
 mod store;
@@ -18,6 +21,8 @@ mod theme;
 mod ui;
 mod updater;
 mod workspace;
+#[cfg(test)]
+mod testkit;
 
 use gpui::*;
 
@@ -48,6 +53,7 @@ fn main() {
         theme::install(cx, &palette);
         let overlay = overlay::init(cx);
         updater::init(cx);
+        forwards::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &CheckForUpdates, cx| updater::check_now(cx));
@@ -110,6 +116,10 @@ fn main() {
                 |window, cx| cx.new(|cx| app::RigsApp::new(model.clone(), overlay.clone(), window, cx)),
             )
             .expect("cannot open the Rigs window");
+        #[cfg(debug_assertions)]
+        if let Ok(spec) = std::env::var("RIGS_START") {
+            let _ = window.update(cx, |app, window, cx| app.debug_start(spec, window, cx));
+        }
         let _ = window;
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

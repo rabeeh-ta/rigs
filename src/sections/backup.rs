@@ -9,7 +9,7 @@
 #[path = "backup_dialogs.rs"]
 mod dialogs;
 #[path = "backup_model.rs"]
-mod model;
+pub(crate) mod model;
 #[path = "backup_sh.rs"]
 mod sh;
 

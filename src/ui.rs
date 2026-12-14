@@ -186,6 +186,12 @@ pub fn logo(size: f32) -> Img {
 
 pub struct Tip(pub SharedString);
 
+/// A tooltip builder for `.tooltip(...)` on any element.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = t(cx);

@@ -20,13 +20,14 @@ use std::rc::Rc;
 
 const KEY_TYPES: [&str; 7] = ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"];
 
-const SCAN: &str = r#"getent passwd | while IFS=: read -r u _ uid gid _ home shell; do
+pub(crate) const SCAN: &str = r#"getent passwd | while IFS=: read -r u _ uid gid _ home shell; do
   case "$shell" in */nologin|*/false|*/sync|"") continue;; esac
   [ "$uid" -eq 0 ] || [ "$uid" -ge 1000 ] || continue
   [ "$u" = nobody ] && continue
   g=$(id -nG "$u" 2>/dev/null | tr ' ' ',')
   st=$(passwd -S "$u" 2>/dev/null | awk '{print $2}')
-  echo "@@USER|$u|$uid|$home|$shell|$g|$st"
+  sd=0; [ "$(id -u)" -eq 0 ] && sudo -n -l -U "$u" 2>/dev/null | grep -q '(ALL' && sd=1
+  echo "@@USER|$u|$uid|$home|$shell|$g|$st|$sd"
   f="$home/.ssh/authorized_keys"
   if [ -f "$f" ]; then
     if [ -r "$f" ]; then echo "@@FILE|$(stat -c '%U|%a' "$f" 2>/dev/null)"; grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' | sed 's/^/@@KEY|/'; else echo "@@UNREADABLE"; fi
@@ -38,34 +39,36 @@ who 2>/dev/null | awk '{print "@@WHO|" $1 "|" $NF}'
 "#;
 
 #[derive(Clone, Debug, Default)]
-struct Account {
-    name: String,
-    uid: u32,
-    home: String,
-    shell: String,
-    groups: Vec<String>,
-    locked: bool,
-    unreadable: bool,
-    file_owner: String,
-    keys: Vec<Key>,
+pub(crate) struct Account {
+    pub name: String,
+    pub uid: u32,
+    pub home: String,
+    pub shell: String,
+    pub groups: Vec<String>,
+    pub locked: bool,
+    pub unreadable: bool,
+    pub file_owner: String,
+    pub keys: Vec<Key>,
+    /// sudo rules give this account root (from `sudo -l`, root scans only).
+    pub sudoer: bool,
 }
 
 impl Account {
-    fn admin(&self) -> bool {
-        self.uid == 0 || self.groups.iter().any(|g| g == "sudo" || g == "wheel" || g == "admin")
+    pub fn admin(&self) -> bool {
+        self.uid == 0 || self.sudoer || self.groups.iter().any(|g| g == "sudo" || g == "wheel" || g == "admin")
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Key {
-    options: String,
-    kind: String,
-    data: String,
-    comment: String,
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Key {
+    pub options: String,
+    pub kind: String,
+    pub data: String,
+    pub comment: String,
 }
 
 impl Key {
-    fn parse(line: &str) -> Option<Key> {
+    pub fn parse(line: &str) -> Option<Key> {
         let toks: Vec<&str> = line.split_whitespace().collect();
         let i = toks.iter().position(|t| KEY_TYPES.contains(t))?;
         let data = toks.get(i + 1)?.to_string();
@@ -74,13 +77,13 @@ impl Key {
         }
         Some(Key { options: toks[..i].join(" "), kind: toks[i].to_owned(), data, comment: toks[i + 2..].join(" ") })
     }
-    fn fingerprint(&self) -> String {
+    pub fn fingerprint(&self) -> String {
         match base64::engine::general_purpose::STANDARD.decode(&self.data) {
             Ok(blob) => format!("SHA256:{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob))),
             Err(_) => "invalid key".into(),
         }
     }
-    fn label(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self.kind.as_str() {
             "ssh-ed25519" => "ED25519",
             "ssh-rsa" => "RSA",
@@ -89,7 +92,7 @@ impl Key {
             _ => "KEY",
         }
     }
-    fn tone(&self) -> Tone {
+    pub fn tone(&self) -> Tone {
         match self.kind.as_str() {
             "ssh-ed25519" => Tone::Success,
             "ssh-rsa" => Tone::Accent,
@@ -97,29 +100,64 @@ impl Key {
             _ => Tone::Muted,
         }
     }
-    fn expiry(&self) -> Option<String> {
+    pub fn expiry(&self) -> Option<String> {
         let i = self.options.find("expiry-time=\"")? + 13;
         let s = &self.options[i..];
         let v: String = s.chars().take_while(|c| *c != '"').collect();
         (v.len() >= 8).then(|| format!("{}-{}-{}", &v[0..4], &v[4..6], &v[6..8]))
     }
-    fn restricted(&self) -> bool {
+    pub fn restricted(&self) -> bool {
         self.options.contains("no-port-forwarding") || self.options.contains("restrict")
     }
-    fn line(&self) -> String {
+    pub fn line(&self) -> String {
         [self.options.as_str(), &self.kind, &self.data, &self.comment].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ")
     }
 }
 
 #[derive(Default)]
-struct Scan {
-    accounts: Vec<Account>,
-    me: String,
-    sshd: BTreeMap<String, String>,
-    online: Vec<(String, String)>,
+pub(crate) struct Scan {
+    pub accounts: Vec<Account>,
+    pub me: String,
+    pub sshd: BTreeMap<String, String>,
+    pub online: Vec<(String, String)>,
 }
 
-fn parse_scan(out: &str) -> Scan {
+/// Root script: removes the key with this base64 `data` from each account.
+pub(crate) fn revoke_script(data: &str, users: &[String]) -> String {
+    let mut script = String::from("set -e\n");
+    for u in users {
+        script.push_str(&format!(
+            "h=$(getent passwd {u} | cut -d: -f6); f=\"$h/.ssh/authorized_keys\"; if [ -f \"$f\" ]; then t=$(mktemp); grep -vF {d} \"$f\" > \"$t\" || true; cat \"$t\" > \"$f\"; rm -f \"$t\"; fi\n",
+            u = sh_quote(u),
+            d = sh_quote(data)
+        ));
+    }
+    script
+}
+
+/// Script that appends `key` to an existing account's authorized_keys (root,
+/// or the account itself), creating ~/.ssh with the right owner and modes.
+pub(crate) fn add_key_script(user: &str, key: &Key) -> String {
+    let u = sh_quote(user);
+    format!(
+        "h=$(getent passwd {u} | cut -d: -f6); [ -n \"$h\" ] || {{ echo 'No such account.'; exit 1; }}; g=$(id -gn {u}); install -d -m 700 -o {u} -g \"$g\" \"$h/.ssh\"; f=\"$h/.ssh/authorized_keys\"; touch \"$f\"\nif grep -qF {d} \"$f\"; then echo 'This key is already there.'; else printf '%s\\n' {line} >> \"$f\"; fi\nchown {u}:\"$g\" \"$f\"; chmod 600 \"$f\"\n",
+        d = sh_quote(&key.data),
+        line = sh_quote(&key.line())
+    )
+}
+
+/// The public key this Mac signs in to `server` with, if it uses a key file.
+pub(crate) fn mac_key(server: &crate::store::Server) -> Option<String> {
+    match &server.auth {
+        crate::store::Auth::Key { path } => {
+            let p = crate::ssh::expand_tilde(path);
+            std::fs::read_to_string(format!("{p}.pub")).ok().and_then(|s| Key::parse(s.trim())).map(|k| k.data)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_scan(out: &str) -> Scan {
     let mut s = Scan::default();
     for line in out.lines() {
         let parts: Vec<&str> = line.splitn(8, '|').collect();
@@ -131,6 +169,7 @@ fn parse_scan(out: &str) -> Scan {
                 shell: parts[4].into(),
                 groups: parts[5].split(',').filter(|g| !g.is_empty()).map(String::from).collect(),
                 locked: parts[6].trim() == "L",
+                sudoer: parts.get(7).is_some_and(|v| v.trim() == "1"),
                 ..Default::default()
             }),
             "@@FILE" => {
@@ -178,13 +217,7 @@ pub struct SshKeysView {
 impl SshKeysView {
     pub fn new(ctx: Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The key this Mac signs in with: the server's identity file's .pub.
-        let my_key = match &ctx.server.auth {
-            crate::store::Auth::Key { path } => {
-                let p = crate::ssh::expand_tilde(path);
-                std::fs::read_to_string(format!("{p}.pub")).ok().and_then(|s| Key::parse(s.trim())).map(|k| k.data)
-            }
-            _ => None,
-        };
+        let my_key = mac_key(&ctx.server);
         let query = ui::input(window, cx, "Filter keys and accounts…", "");
         let sub = cx.subscribe(&query, |_: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -266,14 +299,7 @@ impl SshKeysView {
         } else {
             format!("Removes this key from {who}. Anyone using it can't start new sessions; sessions already open stay open until they disconnect.")
         };
-        let mut script = String::from("set -e\n");
-        for u in &users {
-            script.push_str(&format!(
-                "h=$(getent passwd {u} | cut -d: -f6); f=\"$h/.ssh/authorized_keys\"; if [ -f \"$f\" ]; then t=$(mktemp); grep -vF {d} \"$f\" > \"$t\" || true; cat \"$t\" > \"$f\"; rm -f \"$t\"; fi\n",
-                u = sh_quote(u),
-                d = sh_quote(&key.data)
-            ));
-        }
+        let script = revoke_script(&key.data, &users);
         let weak = cx.entity().downgrade();
         let label = if key.comment.is_empty() { key.label().to_owned() } else { key.comment.clone() };
         overlay::confirm(cx, format!("Revoke {label}?"), body, None, if mine { "Revoke anyway" } else { "Revoke" }, true, move |_, cx| {
@@ -342,11 +368,7 @@ impl SshKeysView {
                 ));
             }
         }
-        script.push_str(&format!(
-            "h=$(getent passwd {u} | cut -d: -f6); g=$(id -gn {u}); install -d -m 700 -o {u} -g \"$g\" \"$h/.ssh\"; f=\"$h/.ssh/authorized_keys\"; touch \"$f\"\nif grep -qF {d} \"$f\"; then echo 'This key is already there.'; else printf '%s\\n' {line} >> \"$f\"; fi\nchown {u}:\"$g\" \"$f\"; chmod 600 \"$f\"\n",
-            d = sh_quote(&r.key.data),
-            line = sh_quote(&r.key.line())
-        ));
+        script.push_str(&add_key_script(&r.user, &r.key));
         let msg = if r.create { format!("Created {} with SSH access", r.user) } else { format!("Added the key to {}", r.user) };
         let saved = r.saved_to.clone();
         overlay::close_modal(cx);

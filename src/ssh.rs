@@ -346,7 +346,7 @@ pub fn add_target_args(cmd: &mut Command, server: &Server) {
     cmd.arg(format!("{}@{}", server.user, server.host));
 }
 
-fn askpass_env(cmd: &mut Command, server: &Server) {
+pub(crate) fn askpass_env(cmd: &mut Command, server: &Server) {
     if let Ok(exe) = std::env::current_exe() {
         cmd.env("SSH_ASKPASS", exe);
         cmd.env("SSH_ASKPASS_REQUIRE", "force");
@@ -364,7 +364,7 @@ pub fn expand_tilde(path: &str) -> String {
     path.to_owned()
 }
 
-fn friendly_error(raw: String) -> String {
+pub(crate) fn friendly_error(raw: String) -> String {
     let l = raw.to_lowercase();
     if l.contains("permission denied") {
         format!("Authentication failed. Check the user, key or password.\n{raw}")

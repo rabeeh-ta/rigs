@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 pub fn dir() -> PathBuf {
-    let d = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Rigs");
+    // RIGS_DATA_DIR points a test run at its own folder.
+    let d = match std::env::var_os("RIGS_DATA_DIR").filter(|v| !v.is_empty()) {
+        Some(v) => PathBuf::from(v),
+        None => dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Rigs"),
+    };
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -18,11 +22,11 @@ fn write_atomic(path: &PathBuf, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn load<T: for<'de> Deserialize<'de> + Default>(name: &str) -> T {
+pub(crate) fn load<T: for<'de> Deserialize<'de> + Default>(name: &str) -> T {
     std::fs::read_to_string(dir().join(name)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn save<T: Serialize>(name: &str, value: &T) {
+pub(crate) fn save<T: Serialize>(name: &str, value: &T) {
     if let Ok(text) = serde_json::to_string_pretty(value) {
         if let Err(e) = write_atomic(&dir().join(name), &(text + "\n")) {
             tracing::error!("could not save {name}: {e}");

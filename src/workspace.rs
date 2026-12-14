@@ -21,9 +21,9 @@ pub enum Section {
     Logs,
     Docker,
     Pm2,
-    Craftit,
     Deployments,
     Updates,
+    Cron,
     Backup,
     SshKeys,
     Alerts,
@@ -37,9 +37,9 @@ impl Section {
         Section::Logs,
         Section::Docker,
         Section::Pm2,
-        Section::Craftit,
         Section::Deployments,
         Section::Updates,
+        Section::Cron,
         Section::Backup,
         Section::SshKeys,
         Section::Alerts,
@@ -53,9 +53,9 @@ impl Section {
             Section::Logs => "Logs",
             Section::Docker => "Docker",
             Section::Pm2 => "PM2",
-            Section::Craftit => "Craftit",
             Section::Deployments => "Deployments",
             Section::Updates => "OS Updates",
+            Section::Cron => "Cron Jobs",
             Section::Backup => "Backup",
             Section::SshKeys => "SSH Access",
             Section::Alerts => "Alerts",
@@ -70,9 +70,9 @@ impl Section {
             Section::Logs => "scroll-text",
             Section::Docker => "container",
             Section::Pm2 => "activity",
-            Section::Craftit => "boxes",
             Section::Deployments => "rocket",
             Section::Updates => "package-check",
+            Section::Cron => "clock",
             Section::Backup => "archive-restore",
             Section::SshKeys => "key-round",
             Section::Alerts => "bell",
@@ -98,15 +98,13 @@ pub struct HostInfo {
     /// "yes" (root or passwordless sudo), "password" (sudo with a password), "no", or "" before the probe.
     pub sudo: String,
     pub os_id: String,
-    /// CraftIt runs here (/var/lib/craftit exists).
-    pub craftit: bool,
 }
 
 pub struct Workspace {
     pub server: Server,
     pub conn: Conn,
     pub section: Section,
-    views: HashMap<Section, AnyView>,
+    pub(crate) views: HashMap<Section, AnyView>,
     pub info: HostInfo,
     pub latency_ms: Option<u64>,
     pub lost: bool,
@@ -123,8 +121,7 @@ echo "===OS==="; (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" && echo "
 echo "===KERNEL==="; uname -srm
 echo "===TZ==="; (timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || date +%Z) | head -1
 echo "===EPOCH==="; date +%s
-echo "===SUDO==="; if [ "$(id -u)" = 0 ]; then echo yes; elif sudo -n true 2>/dev/null; then echo yes; elif id -nG 2>/dev/null | grep -qwE 'sudo|wheel|admin'; then echo password; else echo no; fi
-echo "===CRAFTIT==="; [ -d /var/lib/craftit ] && echo yes"#;
+echo "===SUDO==="; if [ "$(id -u)" = 0 ]; then echo yes; elif sudo -n true 2>/dev/null; then echo yes; elif id -nG 2>/dev/null | grep -qwE 'sudo|wheel|admin'; then echo password; else echo no; fi"#;
 
 impl Workspace {
     pub fn new(server: Server, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -215,7 +212,6 @@ impl Workspace {
         self.info.kernel = get("KERNEL");
         self.info.tz = get("TZ");
         self.info.clock_skew = get("EPOCH").parse::<i64>().map(|e| e - local).unwrap_or(0);
-        self.info.craftit = get("CRAFTIT") == "yes";
         self.info.sudo = match get("SUDO").trim() {
             s @ ("yes" | "password") => s.to_owned(),
             _ => "no".to_owned(),

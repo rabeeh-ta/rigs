@@ -13,6 +13,44 @@ use gpui_base::{h_flex, v_flex};
 
 actions!(rigs, [NewServer, ShowSettings, ToggleSidebar, ShowServers, CloseServer]);
 
+#[cfg(debug_assertions)]
+impl RigsApp {
+    pub fn debug_start(&mut self, spec: String, window: &mut Window, cx: &mut Context<Self>) {
+        // server:<name>[:cron[+new]]
+        if let Some(rest) = spec.strip_prefix("server:") {
+            let mut parts = rest.splitn(2, ':');
+            let name = parts.next().unwrap_or("").to_owned();
+            let tail = parts.next().unwrap_or("").to_owned();
+            let Some(id) = self.model.read(cx).servers.iter().find(|s| s.name == name).map(|s| s.id) else { return };
+            let (section, action) = tail.split_once('+').map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or((tail.clone(), String::new()));
+            let section = crate::workspace::Section::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(&section) || format!("{s:?}").eq_ignore_ascii_case(&section));
+            crate::model::open_server(window, cx, id, section);
+            if !action.is_empty() {
+                let action = action.clone();
+                cx.spawn_in(window, async move |_, cx| {
+                    for _ in 0..80 {
+                        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                        let done = cx
+                            .update(|window, cx| {
+                                let Some(w) = crate::model::model(cx).read(cx).workspaces.get(&id).cloned() else { return false };
+                                let Some(view) = w.read(cx).views.get(&crate::workspace::Section::Cron).cloned() else { return false };
+                                let Ok(v) = view.downcast::<crate::sections::cron::CronView>() else { return true };
+                                v.update(cx, |v, cx| v.debug_action(&action, window, cx))
+                            })
+                            .unwrap_or(true);
+                        if done {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            return;
+        }
+        self.home.update(cx, |h, cx| h.debug_start(&spec, window, cx));
+    }
+}
+
 pub struct RigsApp {
     model: Entity<Model>,
     overlay: Entity<Overlay>,
@@ -23,6 +61,7 @@ impl RigsApp {
     pub fn new(model: Entity<Model>, overlay: Entity<Overlay>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         cx.observe(&overlay, |_, _, cx| cx.notify()).detach();
+        cx.observe(&crate::forwards::manager(cx), |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(window, cx));
         RigsApp { model, overlay, home }
     }
@@ -125,11 +164,7 @@ impl RigsApp {
                 .when(open, |d| d.child(ui::icon(if folded { "chevron-right" } else { "chevron-down" }, 12., t.chrome_dim)));
             list.push(row.into_any_element());
             if open && !folded {
-                let craftit = m.workspaces.get(&id).is_some_and(|w| w.read(cx).info.craftit);
                 for section in Section::ALL {
-                    if section == Section::Craftit && !craftit {
-                        continue;
-                    }
                     let active = active_server && sec == Some(section);
                     list.push(
                         Self::nav_item(t, SharedString::from(format!("sec-{id}-{section:?}")), section.icon(), section.label(), active, 14., None)
@@ -176,6 +211,12 @@ impl RigsApp {
                     .child(Self::section_label(t, "Workspace", None))
                     .child(home_item(HomePage::Servers, "layout-grid", "All Servers", Some(div().text_size(px(11.)).text_color(t.chrome_dim).child(count.to_string()).into_any_element())))
                     .child(home_item(HomePage::SshSetup, "key-round", "SSH Setup", None))
+                    .child(home_item(HomePage::Forwards, "network", "Port Forwarding", {
+                        let n = crate::forwards::running(cx);
+                        (n > 0).then(|| h_flex().gap(px(4.)).items_center().child(ui::dot(t.success, 6.)).child(div().text_size(px(11.)).text_color(t.chrome_dim).child(n.to_string())).into_any_element())
+                    }))
+                    .child(home_item(HomePage::Scripts, "file-code", "Script Directory", None))
+                    .child(home_item(HomePage::Access, "users", "Access", None))
                     .child(home_item(HomePage::Channels, "bell", "Alert Channels", None)),
             )
             .child(

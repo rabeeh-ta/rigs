@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 pub mod alerts;
 pub mod backup;
-pub mod craftit;
+pub mod cron;
+pub mod cron_model;
 pub mod deployments;
 pub mod docker;
 pub mod files;
@@ -37,9 +38,9 @@ pub fn make(section: Section, ctx: Ctx, window: &mut Window, cx: &mut App) -> An
         Section::Logs => cx.new(|cx| logs::LogsView::new(ctx, window, cx)).into(),
         Section::Docker => cx.new(|cx| docker::DockerView::new(ctx, window, cx)).into(),
         Section::Pm2 => cx.new(|cx| pm2::Pm2View::new(ctx, window, cx)).into(),
-        Section::Craftit => cx.new(|cx| craftit::CraftitView::new(ctx, window, cx)).into(),
         Section::Deployments => cx.new(|cx| deployments::DeploymentsView::new(ctx, window, cx)).into(),
         Section::Updates => cx.new(|cx| updates::UpdatesView::new(ctx, window, cx)).into(),
+        Section::Cron => cx.new(|cx| cron::CronView::new(ctx, window, cx)).into(),
         Section::Backup => cx.new(|cx| backup::BackupView::new(ctx, window, cx)).into(),
         Section::SshKeys => cx.new(|cx| ssh_keys::SshKeysView::new(ctx, window, cx)).into(),
         Section::Alerts => cx.new(|cx| alerts::AlertsView::new(ctx, window, cx)).into(),

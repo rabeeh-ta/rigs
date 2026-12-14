@@ -2728,8 +2728,8 @@ mod bookmark_tests {
 
     #[test]
     fn labels_disambiguate_shared_names() {
-        let v: Vec<String> = ["/", "/var/lib/craftit", "/home/ubuntu/app/logs", "/var/log/app/logs"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(bookmark_labels(&v), ["/", "craftit", "app/logs", "app/logs"]);
+        let v: Vec<String> = ["/", "/var/lib/myapp", "/home/ubuntu/app/logs", "/var/log/app/logs"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(bookmark_labels(&v), ["/", "myapp", "app/logs", "app/logs"]);
     }
 }
 

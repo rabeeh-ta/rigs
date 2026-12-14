@@ -9,9 +9,45 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 use gpui_base::{h_flex, v_flex};
 
+#[cfg(debug_assertions)]
+impl Home {
+    /// Debug builds only: `RIGS_START=page[+action]` opens a page or dialog
+    /// at launch, for screenshots without clicking.
+    pub fn debug_start(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (page, action) = spec.split_once('+').unwrap_or((spec, ""));
+        let route = match page {
+            "scripts" => HomePage::Scripts,
+            "forwards" => HomePage::Forwards,
+            "access" => HomePage::Access,
+            "channels" => HomePage::Channels,
+            _ => HomePage::Servers,
+        };
+        crate::model::go(cx, crate::model::Route::Home(route));
+        match (page, action) {
+            ("scripts", "new") => self.scripts.update(cx, |p, cx| p.open_editor(None, window, cx)),
+            ("scripts", a) if a.starts_with("run:") => {
+                if let Some(s) = crate::scripts::all().into_iter().find(|s| s.id == a[4..]) {
+                    crate::scripts::open_run(window, cx, s, None);
+                }
+            }
+            ("forwards", "new") => self.forwards.update(cx, |p, cx| p.open_editor(None, window, cx)),
+            ("forwards", "edit") => {
+                let f = crate::forwards::manager(cx).read(cx).forwards.first().cloned();
+                self.forwards.update(cx, |p, cx| p.open_editor(f, window, cx));
+            }
+            ("access", "scan") => self.access.update(cx, |p, cx| p.scan_all(cx)),
+            ("access", "add") => self.access.update(cx, |p, cx| p.open_add(None, window, cx)),
+            _ => {}
+        }
+    }
+}
+
 pub struct Home {
     search: Entity<InputState>,
     channels: Entity<crate::channels::ChannelsPage>,
+    scripts: Entity<crate::scripts::ScriptsPage>,
+    forwards: Entity<crate::forwards::ForwardsPage>,
+    access: Entity<crate::access::AccessPage>,
     keys: Vec<LocalKey>,
     ssh_version: Option<String>,
     setup_step: usize,
@@ -38,7 +74,10 @@ impl Home {
         let obs = cx.observe(&model, |_, _, cx| cx.notify());
         let upd = cx.observe(&crate::updater::updater(cx), |_, _, cx| cx.notify());
         let channels = cx.new(|cx| crate::channels::ChannelsPage::new(window, cx));
-        let mut h = Home { search, channels, keys: vec![], ssh_version: None, setup_step: 0, _subs: vec![sub, obs, upd] };
+        let scripts = cx.new(|cx| crate::scripts::ScriptsPage::new(window, cx));
+        let forwards = cx.new(|cx| crate::forwards::ForwardsPage::new(window, cx));
+        let access = cx.new(|cx| crate::access::AccessPage::new(window, cx));
+        let mut h = Home { search, channels, scripts, forwards, access, keys: vec![], ssh_version: None, setup_step: 0, _subs: vec![sub, obs, upd] };
         h.scan_local(cx);
         h
     }
@@ -574,14 +613,18 @@ impl Render for Home {
             Route::Home(p) => p,
             _ => HomePage::Servers,
         };
-        if page == HomePage::Channels {
-            return div().size_full().child(self.channels.clone()).into_any_element();
+        match page {
+            HomePage::Channels => return div().size_full().child(self.channels.clone()).into_any_element(),
+            HomePage::Scripts => return div().size_full().child(self.scripts.clone()).into_any_element(),
+            HomePage::Forwards => return div().size_full().child(self.forwards.clone()).into_any_element(),
+            HomePage::Access => return div().size_full().child(self.access.clone()).into_any_element(),
+            _ => {}
         }
         let body = match page {
             HomePage::Servers => self.render_servers(&t, cx),
             HomePage::SshSetup => self.render_ssh_setup(&t, cx),
             HomePage::Settings => self.render_settings(&t, cx),
-            HomePage::Channels => unreachable!(),
+            HomePage::Channels | HomePage::Scripts | HomePage::Forwards | HomePage::Access => unreachable!(),
         };
         div().id("home-scroll").size_full().overflow_y_scroll().child(div().px(px(28.)).py(px(24.)).child(body)).into_any_element()
     }
