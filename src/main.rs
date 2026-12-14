@@ -8,6 +8,7 @@ mod connection;
 mod home;
 mod keychain;
 mod model;
+mod net;
 mod overlay;
 mod remote;
 mod sections;

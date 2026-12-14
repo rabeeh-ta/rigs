@@ -110,8 +110,12 @@ pub struct Workspace {
     pub info: HostInfo,
     pub latency_ms: Option<u64>,
     pub lost: bool,
+    /// The last failure or drop happened because this Mac is offline.
+    pub offline: bool,
     connected_at: Option<Instant>,
     tasks: Vec<Task<()>>,
+    /// Waits for the network to come back, then reconnects.
+    net_watch: Option<Task<()>>,
 }
 
 const HOST_SCRIPT: &str = r#"echo "===HOST==="; hostname
@@ -132,8 +136,10 @@ impl Workspace {
             info: HostInfo::default(),
             latency_ms: None,
             lost: false,
+            offline: false,
             connected_at: None,
             tasks: vec![],
+            net_watch: None,
         };
         w.connect(window, cx);
         w
@@ -147,9 +153,14 @@ impl Workspace {
     }
 
     pub fn connect(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.start(cx);
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
         tracing::debug!("connecting to {}", self.server.name);
         self.conn = Conn::Connecting;
         self.lost = false;
+        self.offline = false;
         self.views.clear();
         let server = self.server.clone();
         let id = server.id;
@@ -160,11 +171,16 @@ impl Workspace {
             cx,
             move || {
                 let t0 = Instant::now();
-                let session = Session::connect(server)?;
+                let session = match Session::connect(server) {
+                    Ok(s) => s,
+                    // A timeout looks the same whether the server or this Mac
+                    // is offline: check our own connection before blaming it.
+                    Err(e) => return Err((e, !crate::net::online())),
+                };
                 let t1 = t0.elapsed();
                 let info = session.exec_timeout(HOST_SCRIPT, std::time::Duration::from_secs(20)).ok();
                 tracing::debug!("connected in {:?}, host info in {:?}", t1, t0.elapsed() - t1);
-                anyhow::Ok((session, info))
+                Ok((session, info))
             },
             move |w: &mut Workspace, result, cx| match result {
                 Ok((session, info)) => {
@@ -177,7 +193,13 @@ impl Workspace {
                     crate::model::touch_connected(cx, id);
                     w.start_health(cx);
                 }
-                Err(e) => w.conn = Conn::Failed(format!("{e:#}")),
+                Err((e, offline)) => {
+                    w.conn = Conn::Failed(format!("{e:#}"));
+                    w.offline = offline;
+                    if offline {
+                        w.watch_network(cx);
+                    }
+                }
             },
         );
         self.tasks = vec![t];
@@ -206,13 +228,24 @@ impl Workspace {
             let Some(s) = w.session() else { return };
             let t = remote::run(
                 cx,
-                move || (s.ping(), s.is_alive()),
-                |w: &mut Workspace, (ping, alive), _| match ping {
+                move || {
+                    let ping = s.ping();
+                    let offline = ping.is_err() && !crate::net::online();
+                    (ping, s.is_alive(), offline)
+                },
+                |w: &mut Workspace, (ping, alive, offline), cx| match ping {
                     Ok(d) => {
                         w.latency_ms = Some(d.as_millis() as u64);
                         w.lost = false;
+                        w.offline = false;
                     }
-                    Err(_) => w.lost = !alive || w.lost,
+                    Err(_) => {
+                        w.lost = !alive || offline || w.lost;
+                        w.offline = offline;
+                        if offline {
+                            w.watch_network(cx);
+                        }
+                    }
                 },
             );
             t.detach();
@@ -229,7 +262,45 @@ impl Workspace {
         }));
     }
 
+    /// Polls the network every few seconds while this Mac is offline; when it
+    /// is back, reconnects (or keeps the session if it survived).
+    fn watch_network(&mut self, cx: &mut Context<Self>) {
+        if self.net_watch.is_some() {
+            return;
+        }
+        self.net_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                let up = cx.background_executor().spawn(async { crate::net::online() }).await;
+                if up {
+                    let _ = this.update(cx, |w, cx| w.back_online(cx));
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn back_online(&mut self, cx: &mut Context<Self>) {
+        self.offline = false;
+        // This runs inside the watcher's own task, so detach it instead of
+        // dropping it here.
+        if let Some(t) = self.net_watch.take() {
+            t.detach();
+        }
+        match &self.conn {
+            Conn::Failed(_) => self.start(cx),
+            Conn::Connected(s) => {
+                let s = s.clone();
+                remote::run(cx, move || s.ping().is_ok(), |w: &mut Workspace, ok, cx| if ok { w.lost = false } else { w.start(cx) }).detach();
+            }
+            Conn::Connecting => {}
+        }
+        cx.notify();
+    }
+
     pub fn disconnect(&mut self) {
+        self.net_watch = None;
+        self.offline = false;
         self.tasks.clear();
         self.views.clear();
         if let Conn::Connected(s) = &self.conn {
@@ -257,6 +328,7 @@ impl Workspace {
     pub fn status_label(&self) -> &'static str {
         match &self.conn {
             Conn::Connecting => "Connecting",
+            _ if self.offline => "Offline",
             Conn::Connected(_) if self.lost => "Connection lost",
             Conn::Connected(_) => "Connected",
             Conn::Failed(_) => "Not connected",
@@ -266,6 +338,7 @@ impl Workspace {
     pub fn status_color(&self, t: &crate::theme::Theme) -> Hsla {
         match &self.conn {
             Conn::Connecting => t.working,
+            _ if self.offline => t.warn,
             Conn::Connected(_) if self.lost => t.blocked,
             Conn::Connected(_) => t.success,
             Conn::Failed(_) => t.idle,
@@ -352,6 +425,24 @@ impl Render for Workspace {
                 .child(ui::spinner("connecting", 22., t.dim))
                 .child(div().text_size(px(13.)).text_color(t.muted).child(format!("Connecting to {}…", self.server.address())))
                 .into_any_element(),
+            Conn::Failed(_) if self.offline => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(ui::empty_state(
+                    &t,
+                    "wifi-off",
+                    "This Mac is offline",
+                    format!("Rigs can't reach {} because your Mac has no internet connection. It reconnects by itself as soon as you're back online.", self.server.name),
+                    vec![
+                        ui::button("retry", "Try again")
+                            .icon("refresh-cw")
+                            .on_click(cx.listener(|w, _, window, cx| w.connect(window, cx)))
+                            .render(&t)
+                            .into_any_element(),
+                    ],
+                ))
+                .into_any_element(),
             Conn::Failed(e) => {
                 let e = e.clone();
                 v_flex()
@@ -385,12 +476,13 @@ impl Render for Workspace {
                 None => div().into_any_element(),
             },
         };
+        let offline = self.offline;
         let lost_bar = self.lost.then(|| {
             ui::notice(
                 &t,
-                Tone::Danger,
+                if offline { Tone::Warn } else { Tone::Danger },
                 "wifi-off",
-                "The connection to this server dropped.",
+                if offline { "This Mac is offline. Rigs reconnects by itself when the internet is back." } else { "The connection to this server dropped." },
                 Some(ui::button("reconnect", "Reconnect").on_click(cx.listener(|w, _, window, cx| w.connect(window, cx))).render(&t).into_any_element()),
             )
         });
