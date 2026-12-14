@@ -173,6 +173,8 @@ pub struct FilesView {
     search: Entity<InputState>,
     path_input: Entity<InputState>,
     editing_path: bool,
+    /// Bookmarked folders on this server, in the order they were added.
+    bookmarks: Vec<String>,
     selected: HashSet<String>,
     anchor: Option<String>,
     pending_select: Option<String>,
@@ -195,6 +197,7 @@ pub struct FilesView {
 
 impl FilesView {
     pub fn new(ctx: Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let ctx_id = ctx.server.id.to_string();
         let search = ui::input(window, cx, "Filter this folder…", "");
         let path_input = ui::input(window, cx, "/path/to/folder", "");
         let subs = vec![
@@ -261,6 +264,7 @@ impl FilesView {
             list_scroll: UniformListScrollHandle::new(),
             grid_scroll: ScrollHandle::new(),
             root: RootView::Off,
+            bookmarks: load_bookmarks(&ctx_id),
             _subs: subs,
         };
         v.find_home(cx);
@@ -453,6 +457,86 @@ impl FilesView {
         overlay::toast(cx, Tone::Muted, READ_ONLY_MSG);
     }
 
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        if self.path.is_empty() {
+            return;
+        }
+        let p = self.path.clone();
+        if let Some(i) = self.bookmarks.iter().position(|b| *b == p) {
+            self.bookmarks.remove(i);
+            overlay::toast(cx, Tone::Muted, format!("Removed bookmark {p}"));
+        } else {
+            self.bookmarks.push(p.clone());
+            overlay::ok(cx, format!("Bookmarked {p}"));
+        }
+        save_bookmarks(&self.ctx.server.id.to_string(), &self.bookmarks);
+        cx.notify();
+    }
+
+    fn remove_bookmark(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.bookmarks.retain(|b| b != path);
+        save_bookmarks(&self.ctx.server.id.to_string(), &self.bookmarks);
+        cx.notify();
+    }
+
+    fn bookmarks_bar(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.bookmarks.is_empty() {
+            return None;
+        }
+        let (hover, fg, muted, dim, accent, active_bg) = (t.control_hover, t.foreground, t.muted, t.dim, t.accent, t.control);
+        let labels = bookmark_labels(&self.bookmarks);
+        let mut row = h_flex().id("fm-bookmarks").gap(px(4.)).items_center().overflow_x_scroll().child(div().flex_none().pr(px(2.)).child(ui::icon("star", 12., dim)));
+        for (i, (path, label)) in self.bookmarks.iter().zip(labels).enumerate() {
+            let here = *path == self.path;
+            let (go, rm, tip) = (path.clone(), path.clone(), path.clone());
+            let group: SharedString = format!("bm-{i}").into();
+            row = row.child(
+                h_flex()
+                    .id(SharedString::from(format!("bm-{i}")))
+                    .group(group.clone())
+                    .flex_none()
+                    .max_w(px(220.))
+                    .h(px(24.))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .gap(px(6.))
+                    .items_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if here { t.border } else { gpui::transparent_black() })
+                    .when(here, |d| d.bg(active_bg))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .text_size(px(12.))
+                    .text_color(if here { fg } else { muted })
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone().into())).into())
+                    .on_click(cx.listener(move |v, _, window, cx| v.go(go.clone(), window, cx)))
+                    .child(ui::icon("folder", 13., if here { accent } else { dim }))
+                    .child(div().min_w_0().truncate().child(label))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("bm-x-{i}")))
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .hover(move |s| s.bg(hover))
+                            .tooltip(|_, cx| cx.new(|_| ui::Tip("Remove bookmark".into())).into())
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.remove_bookmark(&rm, cx);
+                            }))
+                            .child(ui::icon("x", 11., dim)),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
     fn toggle_root(&mut self, cx: &mut Context<Self>) {
         self.root = if self.root == RootView::Manual { RootView::Off } else { RootView::Manual };
         self.cache.clear();
@@ -643,6 +727,7 @@ impl FilesView {
             "[" if cmd => self.go_back(window, cx),
             "]" if cmd => self.go_forward(window, cx),
             "r" if cmd => self.reload(cx),
+            "d" if cmd => self.toggle_bookmark(cx),
             "c" if cmd && !self.selected.is_empty() => self.act(Act::CopyPath, window, cx),
             _ => return,
         }
@@ -1622,6 +1707,24 @@ impl FilesView {
                 .tooltip(|_, cx| cx.new(|_| ui::Tip("Type a path".into())).into())
                 .child(ui::icon("square-pen", 12., dim)),
         )
+        .child({
+            let on = self.bookmarks.iter().any(|b| *b == self.path);
+            let accent = t.accent;
+            div()
+                .id("crumb-star")
+                .flex_none()
+                .size(px(22.))
+                .mr(px(2.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip(if on { "Remove bookmark (⌘D)" } else { "Bookmark this folder (⌘D)" }.into())).into())
+                .on_click(cx.listener(|v, _, _, cx| v.toggle_bookmark(cx)))
+                .child(if on { ui::icon("star-filled", 13., accent) } else { ui::icon("star", 13., dim) })
+        })
     }
 
     fn edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1637,7 +1740,9 @@ impl FilesView {
 
     fn filter_row(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        let ro = self.read_only();
+        // Until the listing is back we don't know whether this folder needs the
+        // read-only root view, so write controls stay hidden while loading.
+        let ro = self.read_only() || !self.loaded;
         let n = self.selected.len();
         let mut right: Vec<AnyElement> = vec![];
         if n > 0 {
@@ -2283,7 +2388,7 @@ impl Render for FilesView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
-            .child(v_flex().flex_none().px(px(16.)).pt(px(14.)).pb(px(10.)).gap(px(10.)).child(self.toolbar(&t, cx)).child(self.filter_row(&t, cx)).children(banner))
+            .child(v_flex().flex_none().px(px(16.)).pt(px(14.)).pb(px(10.)).gap(px(10.)).child(self.toolbar(&t, cx)).children(self.bookmarks_bar(&t, cx)).child(self.filter_row(&t, cx)).children(banner))
             .child(div().flex_1().min_h_0().px(px(16.)).pb(px(12.)).flex().flex_col().child(card))
             .children(self.transfers_panel(&t, cx))
             .child(self.status_bar(&t))
@@ -2339,5 +2444,59 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
                 y.next();
             }
         }
+    }
+}
+
+const BOOKMARKS_FILE: &str = "bookmarks.json";
+
+/// Bookmarked folders, keyed by server id, in bookmarks.json on this Mac.
+fn load_bookmarks(server: &str) -> Vec<String> {
+    let all: HashMap<String, Vec<String>> = serde_json::from_value(crate::store::load_json(BOOKMARKS_FILE)).unwrap_or_default();
+    all.get(server).cloned().unwrap_or_default()
+}
+
+fn save_bookmarks(server: &str, list: &[String]) {
+    let mut all: HashMap<String, Vec<String>> = serde_json::from_value(crate::store::load_json(BOOKMARKS_FILE)).unwrap_or_default();
+    if list.is_empty() {
+        all.remove(server);
+    } else {
+        all.insert(server.to_owned(), list.to_vec());
+    }
+    if let Ok(v) = serde_json::to_value(&all) {
+        crate::store::save_json(BOOKMARKS_FILE, &v);
+    }
+}
+
+/// Short chip labels: the folder name, or parent/name when two bookmarks
+/// share a name.
+fn bookmark_labels(paths: &[String]) -> Vec<String> {
+    let name = |p: &str| model::basename(p);
+    paths
+        .iter()
+        .map(|p| {
+            if p == "/" {
+                return "/".to_owned();
+            }
+            let n = name(p);
+            let clash = paths.iter().filter(|o| *o != p && name(o) == n).count() > 0;
+            if clash {
+                let parent = model::parent(p);
+                let pn = name(&parent);
+                if pn.is_empty() { n } else { format!("{pn}/{n}") }
+            } else {
+                n
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod bookmark_tests {
+    use super::bookmark_labels;
+
+    #[test]
+    fn labels_disambiguate_shared_names() {
+        let v: Vec<String> = ["/", "/var/lib/craftit", "/home/ubuntu/app/logs", "/var/log/app/logs"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(bookmark_labels(&v), ["/", "craftit", "app/logs", "app/logs"]);
     }
 }
