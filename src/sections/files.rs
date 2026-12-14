@@ -6,6 +6,10 @@
 //! master with progress (files_transfer.rs); the editor and permissions dialog
 //! live in files_dialogs.rs. Anything that hits "permission denied" is retried
 //! as root through `sudo_exec`.
+//!
+//! Folders the login user can't open are shown in a read-only root view:
+//! listed, read and downloaded with sudo, with every write refused (see
+//! `RootView` and `read_only`).
 
 #[path = "files_dialogs.rs"]
 mod dialogs;
@@ -55,6 +59,9 @@ enum ViewMode {
 #[derive(Clone)]
 enum Job {
     Down { remote: String, is_dir: bool },
+    /// Read-only root view: streamed straight out of `sudo -n cat` / `tar`,
+    /// so nothing (not even a temp file) is written on the server.
+    RootDown { remote: String, is_dir: bool },
     /// A root-only file or folder, copied to a temp file with sudo first.
     Staged { tmp: String, is_dir: bool },
     Up { local: PathBuf, dir: String, via_tmp: bool },
@@ -86,6 +93,23 @@ impl Transfer {
         matches!(self.state, TState::Queued | TState::Running | TState::WaitingSudo)
     }
 }
+
+/// Browsing as root, read-only. `Auto` starts when the login user can't open
+/// a folder and lasts while you stay inside it; `Manual` is the "View as root"
+/// button and lasts until turned off.
+#[derive(Clone, PartialEq, Eq)]
+enum RootView {
+    Off,
+    Auto(String),
+    Manual,
+}
+
+/// Actions that change the server. All of them are refused in the root view.
+fn writes(a: Act) -> bool {
+    matches!(a, Act::Upload | Act::NewFolder | Act::NewFile | Act::Rename | Act::Duplicate | Act::Compress | Act::Extract | Act::Perms | Act::Delete)
+}
+
+const READ_ONLY_MSG: &str = "This is a read-only root view. Nothing on the server can be changed from here.";
 
 struct Menu {
     pos: Point<Pixels>,
@@ -165,6 +189,7 @@ pub struct FilesView {
     busy: Option<String>,
     list_scroll: UniformListScrollHandle,
     grid_scroll: ScrollHandle,
+    root: RootView,
     _subs: Vec<Subscription>,
 }
 
@@ -235,6 +260,7 @@ impl FilesView {
             busy: None,
             list_scroll: UniformListScrollHandle::new(),
             grid_scroll: ScrollHandle::new(),
+            root: RootView::Off,
             _subs: subs,
         };
         v.find_home(cx);
@@ -301,6 +327,9 @@ impl FilesView {
     }
 
     fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        if matches!(self.root, RootView::Auto(_)) && !self.root_for(&path) {
+            self.root = RootView::Off;
+        }
         self.path = path.clone();
         self.selected.clear();
         self.anchor = None;
@@ -341,9 +370,21 @@ impl FilesView {
         self.loading = true;
         cx.notify();
         let path = self.path.clone();
-        crate::remote::exec(cx, &self.ctx.session, model::list_script(&path), move |v: &mut Self, out, _| {
+        let as_root = self.read_only();
+        let done = move |v: &mut Self, out: anyhow::Result<crate::ssh::Output>, cx: &mut Context<Self>| {
             if v.seq != seq {
                 return;
+            }
+            // The login user can't open it: show it read-only as root instead.
+            if !as_root && v.can_root() && v.path == path {
+                if let Ok(o) = &out {
+                    if matches!(model::parse_listing(&o.stdout), Err(ListError::Denied | ListError::NoTraverse)) {
+                        v.root = RootView::Auto(path.clone());
+                        v.cache.remove(&path);
+                        v.load(cx);
+                        return;
+                    }
+                }
             }
             v.loading = false;
             v.loaded = true;
@@ -379,8 +420,46 @@ impl FilesView {
                 },
                 Err(e) => v.fail(ListError::Other(format!("{e:#}")), &path),
             }
-        })
-        .detach();
+            cx.notify();
+        };
+        // The listing script only reads (cd, find, stat, df), so running it
+        // with sudo can't change anything.
+        if as_root {
+            sudo_exec(cx, &self.ctx.session.clone(), model::list_script(&self.path), done);
+        } else {
+            crate::remote::exec(cx, &self.ctx.session, model::list_script(&self.path), done).detach();
+        }
+    }
+
+    /// The login user isn't root and may use sudo.
+    fn can_root(&self) -> bool {
+        self.ctx.server.user != "root" && matches!(self.ctx.info.sudo.as_str(), "yes" | "password")
+    }
+
+    fn root_for(&self, path: &str) -> bool {
+        match &self.root {
+            RootView::Off => false,
+            RootView::Manual => true,
+            RootView::Auto(base) => path == base || base == "/" || path.starts_with(&format!("{base}/")),
+        }
+    }
+
+    /// Everything shown here is read as root, and nothing may be written.
+    fn read_only(&self) -> bool {
+        self.root_for(&self.path)
+    }
+
+    fn refuse(&self, cx: &mut App) {
+        overlay::toast(cx, Tone::Muted, READ_ONLY_MSG);
+    }
+
+    fn toggle_root(&mut self, cx: &mut Context<Self>) {
+        self.root = if self.root == RootView::Manual { RootView::Off } else { RootView::Manual };
+        self.cache.clear();
+        self.sizes.clear();
+        self.selected.clear();
+        self.menu = None;
+        self.load(cx);
     }
 
     fn fail(&mut self, e: ListError, path: &str) {
@@ -574,6 +653,11 @@ impl FilesView {
 
     fn act(&mut self, a: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        if writes(a) && self.read_only() {
+            self.refuse(cx);
+            cx.notify();
+            return;
+        }
         let sel = self.selection();
         let single = (sel.len() == 1).then(|| sel[0].clone());
         match a {
@@ -656,8 +740,10 @@ impl FilesView {
             self.go(p, window, cx);
         } else if e.broken {
             overlay::err(cx, format!("{} points to {}, which doesn't exist.", e.name, e.link.unwrap_or_default()));
-        } else if model::archive_kind(&e.name).is_some() {
+        } else if model::archive_kind(&e.name).is_some() && !self.read_only() {
             self.confirm_extract(e, cx);
+        } else if model::archive_kind(&e.name).is_some() {
+            overlay::toast(cx, Tone::Muted, format!("{} is an archive. In the read-only view you can download it, not extract it.", e.name));
         } else if matches!(e.ftype, 'f' | 'l') {
             self.open_viewer(self.abs(&e.name), e.size, cx);
         } else {
@@ -668,7 +754,8 @@ impl FilesView {
     fn open_viewer(&mut self, path: String, size: u64, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         let session = self.ctx.session.clone();
-        let d = cx.new(|cx| dialogs::EditorDialog::new(session, weak, path, size, cx));
+        let read_only = self.read_only();
+        let d = cx.new(|cx| dialogs::EditorDialog::new(session, weak, path, size, read_only, cx));
         self.editor = Some(d.clone());
         overlay::open_modal(cx, d.into());
     }
@@ -687,6 +774,10 @@ impl FilesView {
         after: Option<Box<dyn FnOnce(&mut Self, &mut Context<Self>)>>,
         cx: &mut Context<Self>,
     ) {
+        // Last line of defence: every file operation goes through here.
+        if self.read_only() {
+            return self.refuse(cx);
+        }
         self.busy = Some(busy.to_owned());
         cx.notify();
         let s = self.ctx.session.clone();
@@ -737,6 +828,10 @@ impl FilesView {
     }
 
     fn can_write_here(&self, cx: &mut App) -> bool {
+        if self.read_only() {
+            self.refuse(cx);
+            return false;
+        }
         if !self.loaded || self.error.is_some() || self.path.is_empty() {
             overlay::err(cx, "Open a folder first.");
             return false;
@@ -909,6 +1004,9 @@ impl FilesView {
     }
 
     fn extract(&mut self, name: String, kind: model::Archive, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return self.refuse(cx);
+        }
         let script = model::extract_script(&self.path, &name, kind);
         self.busy = Some(format!("Extracting {name}…"));
         cx.notify();
@@ -980,7 +1078,9 @@ impl FilesView {
         let n = self.du_queue.len().min(3);
         let batch: Vec<String> = self.du_queue.drain(..n).collect();
         self.du_running = true;
-        crate::remote::exec(cx, &self.ctx.session, model::du_script(&batch), move |v: &mut Self, out, cx| {
+        let as_root = self.read_only();
+        let script = model::du_script(&batch);
+        let done = move |v: &mut Self, out: anyhow::Result<crate::ssh::Output>, cx: &mut Context<Self>| {
             v.du_running = false;
             let got: HashMap<String, u64> = out.map(|o| model::parse_du(&o.stdout).into_iter().collect()).unwrap_or_default();
             for p in batch {
@@ -991,8 +1091,14 @@ impl FilesView {
                 v.recompute();
             }
             v.du_next(cx);
-        })
-        .detach();
+            cx.notify();
+        };
+        // du only reads.
+        if as_root {
+            sudo_exec(cx, &self.ctx.session.clone(), script, done);
+        } else {
+            crate::remote::exec(cx, &self.ctx.session, script, done).detach();
+        }
     }
 
     fn size_label(&self, e: &Entry) -> Option<String> {
@@ -1026,6 +1132,7 @@ impl FilesView {
             };
             self.next_id += 1;
             self.batch.0 += 1;
+            let root = self.read_only() && self.ctx.info.sudo == "yes";
             self.transfers.push(Transfer {
                 id: self.next_id,
                 name: model::basename(&remote),
@@ -1035,7 +1142,7 @@ impl FilesView {
                 total,
                 progress: Progress::default(),
                 state: TState::Queued,
-                job: Job::Down { remote, is_dir },
+                job: if root { Job::RootDown { remote, is_dir } } else { Job::Down { remote, is_dir } },
             });
         }
         self.pump(cx);
@@ -1096,6 +1203,9 @@ impl FilesView {
     }
 
     fn enqueue_uploads(&mut self, paths: Vec<PathBuf>, dir: String, via_tmp: bool, cx: &mut Context<Self>) {
+        if self.read_only() || self.root_for(&dir) {
+            return self.refuse(cx);
+        }
         if via_tmp {
             overlay::toast(cx, Tone::Muted, format!("{} isn't writable by {}; files go through /tmp and are moved in with sudo.", dir, self.ctx.server.user));
         }
@@ -1142,6 +1252,21 @@ impl FilesView {
                     move || {
                         let dest = transfer::downloads_dir();
                         if is_dir { transfer::download_tree(&s, &transfer::tar_producer(&remote), &dest, &name, &p) } else { transfer::download_file(&s, &remote, &dest, &name, &p) }
+                    },
+                    move |v: &mut Self, res, cx| v.finish_down(id, res, cx),
+                )
+                .detach();
+            }
+            Job::RootDown { remote, is_dir } => {
+                crate::remote::run(
+                    cx,
+                    move || {
+                        let dest = transfer::downloads_dir();
+                        if is_dir {
+                            transfer::download_tree(&s, &format!("sudo -n bash -c {}", sh_quote(&transfer::tar_producer(&remote))), &dest, &name, &p)
+                        } else {
+                            transfer::download_stream(&s, &format!("sudo -n cat -- {}", sh_quote(&remote)), &dest, &name, &p)
+                        }
                     },
                     move |v: &mut Self, res, cx| v.finish_down(id, res, cx),
                 )
@@ -1512,12 +1637,15 @@ impl FilesView {
 
     fn filter_row(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
+        let ro = self.read_only();
         let n = self.selected.len();
         let mut right: Vec<AnyElement> = vec![];
         if n > 0 {
             right.push(ui::pill(t, format!("{n} selected"), Tone::Accent).into_any_element());
             right.push(ui::button("fm-dl", "Download").icon("download").small().on_click(cx.listener(|v, _, w, cx| v.act(Act::Download, w, cx))).render(t).into_any_element());
-            right.push(ui::button("fm-del", "Delete").icon("trash-2").small().kind(ui::Kind::Danger).on_click(cx.listener(|v, _, w, cx| v.act(Act::Delete, w, cx))).render(t).into_any_element());
+            if !ro {
+                right.push(ui::button("fm-del", "Delete").icon("trash-2").small().kind(ui::Kind::Danger).on_click(cx.listener(|v, _, w, cx| v.act(Act::Delete, w, cx))).render(t).into_any_element());
+            }
             right.push(
                 ui::button("fm-more", "")
                     .icon("ellipsis")
@@ -1537,9 +1665,23 @@ impl FilesView {
             .into_any_element());
         } else {
             right.push(ui::button("fm-sizes", "Folder sizes").icon("hard-drive").small().loading(self.du_running).tooltip("Measure every folder here (du, 8 s limit each)").on_click(cx.listener(|v, _, w, cx| v.act(Act::CalcSize, w, cx))).render(t).into_any_element());
-            right.push(ui::icon_button(t, "fm-newdir", "folder-plus", "New folder", cx.listener(|v, _, w, cx| v.act(Act::NewFolder, w, cx))).into_any_element());
-            right.push(ui::icon_button(t, "fm-newfile", "file-plus", "New file", cx.listener(|v, _, w, cx| v.act(Act::NewFile, w, cx))).into_any_element());
-            right.push(ui::primary("fm-upload", "Upload").icon("upload").small().tooltip("Upload files or folders here. You can also drop them from Finder.").on_click(cx.listener(|v, _, w, cx| v.act(Act::Upload, w, cx))).render(t).into_any_element());
+            if !ro {
+                right.push(ui::icon_button(t, "fm-newdir", "folder-plus", "New folder", cx.listener(|v, _, w, cx| v.act(Act::NewFolder, w, cx))).into_any_element());
+                right.push(ui::icon_button(t, "fm-newfile", "file-plus", "New file", cx.listener(|v, _, w, cx| v.act(Act::NewFile, w, cx))).into_any_element());
+                right.push(ui::primary("fm-upload", "Upload").icon("upload").small().tooltip("Upload files or folders here. You can also drop them from Finder.").on_click(cx.listener(|v, _, w, cx| v.act(Act::Upload, w, cx))).render(t).into_any_element());
+            }
+        }
+        if self.can_root() {
+            let manual = self.root == RootView::Manual;
+            let btn = ui::button("fm-root", if manual { "Viewing as root" } else { "View as root" }).icon("shield").small();
+            let btn = if manual { btn.kind(ui::Kind::Primary) } else { btn };
+            right.push(
+                btn
+                    .tooltip(if manual { "Turn off to browse as the login user again" } else { "Browse every folder as root, read-only. Nothing can be changed." })
+                    .on_click(cx.listener(|v, _, _, cx| v.toggle_root(cx)))
+                    .render(t)
+                    .into_any_element(),
+            );
         }
         h_flex()
             .gap(px(8.))
@@ -1773,7 +1915,7 @@ impl FilesView {
             } else if !self.entries.is_empty() {
                 ("Only hidden files here".to_owned(), format!("{} hidden item{}. Use the eye button to show them.", self.entries.len(), plural(self.entries.len())))
             } else {
-                ("This folder is empty".to_owned(), "Drop files here from Finder, or use Upload.".to_owned())
+                ("This folder is empty".to_owned(), if self.read_only() { "Nothing in here.".to_owned() } else { "Drop files here from Finder, or use Upload.".to_owned() })
             };
             return div().size_full().flex().items_center().justify_center().child(ui::empty_state(t, "folder-open", title, body, vec![])).into_any_element();
         }
@@ -1793,6 +1935,33 @@ impl FilesView {
     }
 
     fn menu_items(&self) -> Vec<Option<MenuItem>> {
+        let items = self.all_menu_items();
+        if !self.read_only() {
+            return items;
+        }
+        // Read-only: no write actions, and no stray separators left behind.
+        let mut out: Vec<Option<MenuItem>> = vec![];
+        for i in items {
+            match i {
+                Some(m) if writes(m.act) => {}
+                Some(mut m) => {
+                    if m.act == Act::Open && m.label == "Open in editor" {
+                        m.label = "View".into();
+                        m.icon = "eye";
+                    }
+                    out.push(Some(m));
+                }
+                None if out.last().is_some_and(|l| l.is_some()) => out.push(None),
+                None => {}
+            }
+        }
+        while out.last().is_some_and(|l| l.is_none()) {
+            out.pop();
+        }
+        out
+    }
+
+    fn all_menu_items(&self) -> Vec<Option<MenuItem>> {
         let Some(menu) = &self.menu else { return vec![] };
         if !menu.on_item {
             return vec![
@@ -2066,6 +2235,15 @@ impl Render for FilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = ui::t(cx);
         let accent = t.accent;
+        let ro = self.read_only();
+        let banner = ro.then(|| {
+            let (text, action) = if self.root == RootView::Manual {
+                ("Read-only · viewing as root. Folders are listed with sudo, and nothing on the server can be changed while this is on.".to_owned(), Some(ui::button("fm-root-off", "Stop viewing as root").small().on_click(cx.listener(|v, _, _, cx| v.toggle_root(cx))).render(&t).into_any_element()))
+            } else {
+                (format!("Read-only · viewing as root. {} can't open this folder, so Rigs reads it with sudo. Uploads, edits, renames and deletes are switched off here.", self.ctx.server.user), None)
+            };
+            ui::notice(&t, Tone::Accent, "shield", text, action)
+        });
         let card = v_flex()
             .id("fm-body")
             .flex_1()
@@ -2075,7 +2253,7 @@ impl Render for FilesView {
             .border_color(t.subtle_border)
             .bg(t.card)
             .overflow_hidden()
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(accent).bg(alpha(accent, 0.06)))
+            .when(!ro, |d| d.drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(accent).bg(alpha(accent, 0.06))))
             .on_drop(cx.listener(|v, paths: &ExternalPaths, _, cx| v.upload(paths.paths().to_vec(), cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -2105,7 +2283,7 @@ impl Render for FilesView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
-            .child(v_flex().flex_none().px(px(16.)).pt(px(14.)).pb(px(10.)).gap(px(10.)).child(self.toolbar(&t, cx)).child(self.filter_row(&t, cx)))
+            .child(v_flex().flex_none().px(px(16.)).pt(px(14.)).pb(px(10.)).gap(px(10.)).child(self.toolbar(&t, cx)).child(self.filter_row(&t, cx)).children(banner))
             .child(div().flex_1().min_h_0().px(px(16.)).pb(px(12.)).flex().flex_col().child(card))
             .children(self.transfers_panel(&t, cx))
             .child(self.status_bar(&t))

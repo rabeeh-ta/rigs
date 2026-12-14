@@ -675,6 +675,9 @@ pub fn editor_style(t: &Theme) -> InputEditorStyle {
         muted_foreground: t.dim.into(),
         selection: alpha(t.accent, 0.35),
         caret: t.foreground.into(),
+        background: t.rail,
+        editor_gutter_background: Some(t.rail),
+        editor_active_line: Some(alpha(t.foreground, 0.04)),
         ..InputEditorStyle::default()
     }
 }

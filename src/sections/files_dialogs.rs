@@ -44,11 +44,13 @@ pub struct EditorDialog {
     /// The login user can't write it directly; saves go through sudo.
     needs_sudo: bool,
     elevated_read: bool,
+    /// Opened from the read-only root view: no editing, no saving.
+    read_only: bool,
     _sub: Option<Subscription>,
 }
 
 impl EditorDialog {
-    pub fn new(session: Arc<crate::ssh::Session>, files: WeakEntity<FilesView>, path: String, size: u64, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Arc<crate::ssh::Session>, files: WeakEntity<FilesView>, path: String, size: u64, read_only: bool, cx: &mut Context<Self>) -> Self {
         let name = model::basename(&path);
         let kind = model::kind_of_name(&name);
         let mut d = EditorDialog {
@@ -67,6 +69,7 @@ impl EditorDialog {
             confirm_close: false,
             needs_sudo: false,
             elevated_read: false,
+            read_only,
             _sub: None,
         };
         d.load(cx);
@@ -179,9 +182,11 @@ impl EditorDialog {
     fn ensure_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self.pending_text.take() else { return };
         let t = ui::t(cx);
+        let read_only = self.read_only;
         let state = cx.new(|cx| {
             let mut s = EditorState::new(window, cx).line_number(true).soft_wrap(false).default_value(text);
             s.set_editor_style(ui::editor_style(&t));
+            s.set_readonly(read_only, cx);
             s
         });
         let focus = state.clone();
@@ -201,7 +206,7 @@ impl EditorDialog {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        if self.saving || !self.dirty {
+        if self.read_only || self.saving || !self.dirty {
             return;
         }
         let text = editor.read(cx).value().to_string();
@@ -232,6 +237,10 @@ impl EditorDialog {
     /// Stages the text in a temp file as the login user, then copies it over
     /// the target as root (`cat tmp > file` keeps the file's owner and mode).
     fn save_with_sudo(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.read_only {
+            self.saving = false;
+            return;
+        }
         let s = self.session.clone();
         let stage = "t=$(mktemp /tmp/.rigs-edit.XXXXXX) || exit 1; cat > \"$t\" || { rm -f \"$t\"; exit 1; }; printf '__TMP__%s\\n' \"$t\"".to_owned();
         let body = text.clone();
@@ -320,6 +329,7 @@ impl Render for EditorDialog {
         let is_text = matches!(self.phase, Phase::Text) && self.editor.is_some();
         let lines = self.editor.as_ref().map(|e| e.read(cx).text().lines_len()).unwrap_or(0);
         let verb = match (&self.phase, self.needs_sudo) {
+            (Phase::Text, _) if self.read_only => "Viewing",
             (Phase::Text, _) => "Editing",
             (Phase::Image(_), _) => "Viewing",
             (Phase::Binary(_), _) => "Binary file",
@@ -348,7 +358,8 @@ impl Render for EditorDialog {
                     )
                     .child(div().text_size(px(11.5)).font_family(MONO).text_color(t.dim).truncate().child(self.path.clone())),
             )
-            .when(is_text && self.needs_sudo, |d| d.child(ui::pill(&t, "Saves with sudo", Tone::Warn)))
+            .when(self.read_only, |d| d.child(ui::pill(&t, "Read-only", Tone::Accent)))
+            .when(is_text && self.needs_sudo && !self.read_only, |d| d.child(ui::pill(&t, "Saves with sudo", Tone::Warn)))
             .child(ui::button("ed-download", "Download").icon("download").small().on_click(cx.listener(|d, _, _, cx| d.download(cx))).render(&t))
             .when(!self.dirty, |d| d.child(ui::icon_button(&t, "ed-reload", "refresh-cw", "Reload from the server", cx.listener(|d, _, _, cx| d.load(cx)))))
             .child(ui::icon_button(&t, "ed-close", "x", "Close", cx.listener(|d, _, _, cx| d.close(cx))));
@@ -465,10 +476,16 @@ impl Render for EditorDialog {
                         .flex_1()
                         .text_size(px(11.5))
                         .text_color(t.dim)
-                        .child(if is_text { format!("{} lines · {} · ⌘S to save", lines, ui::bytes(self.size as f64)) } else { ui::bytes(self.size as f64) }),
+                        .child(if is_text && self.read_only {
+                            format!("{} lines · {} · read-only", lines, ui::bytes(self.size as f64))
+                        } else if is_text {
+                            format!("{} lines · {} · ⌘S to save", lines, ui::bytes(self.size as f64))
+                        } else {
+                            ui::bytes(self.size as f64)
+                        }),
                 )
                 .child(ui::button("ed-cancel", "Close").on_click(cx.listener(|d, _, _, cx| d.close(cx))).render(&t))
-                .when(is_text, |d| {
+                .when(is_text && !self.read_only, |d| {
                     d.child(ui::primary("ed-save", "Save").icon("save").loading(self.saving).disabled(!self.dirty).on_click(cx.listener(|d, _, _, cx| d.save(cx))).render(&t))
                 })
             });

@@ -105,10 +105,16 @@ pub struct Fetched {
 
 /// Streams the remote file `remote` into ~/Downloads (or `dest`) as `name`.
 pub fn download_file(session: &Session, remote: &str, dest: &Path, name: &str, p: &Progress) -> Result<Fetched> {
+    download_stream(session, &format!("cat -- {}", sh_quote(remote)), dest, name, p)
+}
+
+/// Saves whatever `cmd` writes to stdout on the server (for example
+/// `sudo -n cat -- file`) into `dest` as `name`. Nothing is written on the server.
+pub fn download_stream(session: &Session, cmd: &str, dest: &Path, name: &str, p: &Progress) -> Result<Fetched> {
     std::fs::create_dir_all(dest)?;
     let part = dest.join(format!(".{}.rigs-{}.part", name, tmp_name()));
     let result = (|| -> Result<()> {
-        let mut child = ssh(session, &format!("cat -- {}", sh_quote(remote))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut child = ssh(session, cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         p.track(&child);
         let err = drain(child.stderr.take().unwrap());
         let out = child.stdout.take().unwrap();
