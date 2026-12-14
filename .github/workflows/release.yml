@@ -78,6 +78,10 @@ jobs:
           DMG="Rigs-$VERSION-macos-arm64.dmg"
           # The installer window: drag to Applications, plus the "Open Anyway" card.
           scripts/package-dmg.sh "dist/$DMG"
+          # The app people drag out of the installer must still pass a strict check.
+          MNT=$(hdiutil attach -nobrowse -readonly "dist/$DMG" | awk -F'\t' '/Volumes/{print $NF}')
+          codesign --verify --deep --strict "$MNT/Rigs.app"
+          hdiutil detach "$MNT"
           cd dist
           ditto -c -k --keepParent Rigs.app "$ZIP"
           shasum -a 256 "$ZIP" "$DMG" > SHA256SUMS.txt

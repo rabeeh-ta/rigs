@@ -10,7 +10,8 @@ format = "UDZO"
 files = [app]
 symlinks = {"Applications": "/Applications"}
 # Labels read "Rigs", not "Rigs.app".
-hide_extensions = [name]
+# hide_extensions sets Finder info on the bundle, which fails strict codesign checks.
+# hide_extensions = [name]
 
 # background@2x.png next to it is used on Retina screens. Drawn by
 # scripts/make-dmg-background.swift; the arrow and the Gatekeeper card line up
