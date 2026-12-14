@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "syntax"), allow(unused_imports, dead_code))]
 // HERDR: built-in pure-Rust syntax highlighting for script editors, adapted from Base's showcase.
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
@@ -5,6 +6,7 @@ use gpui::{Context, HighlightStyle, SharedString, Window};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
 };
+#[cfg(feature = "syntax")]
 use syntect::{
     parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
@@ -12,11 +14,13 @@ use syntect::{
 
 /// Loading the default syntax definitions deserializes a few megabytes, so share
 /// one set across every highlighter instance.
+#[cfg(feature = "syntax")]
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 
 /// A small, WASM-compatible example adapter for Base's parser-independent
 /// highlighting API. Syntect identifies scopes; the application-owned resolver
 /// supplies all colors and font styles.
+#[cfg(feature = "syntax")]
 pub(crate) struct SyntectHighlighter {
     language: SharedString,
     syntax: &'static SyntaxReference,
@@ -28,6 +32,7 @@ pub(crate) struct SyntectHighlighter {
     semantic_names: HashMap<Scope, Option<&'static str>>,
 }
 
+#[cfg(feature = "syntax")]
 impl SyntectHighlighter {
     pub(crate) fn new(language: &str) -> Option<Self> {
         let syntax = find_syntax(language)?;
@@ -78,12 +83,14 @@ impl SyntectHighlighter {
     }
 }
 
+#[cfg(feature = "syntax")]
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
     SYNTAX_SET
         .find_syntax_by_token(language)
         .or_else(|| SYNTAX_SET.find_syntax_by_extension(language))
 }
 
+#[cfg(feature = "syntax")]
 impl InputHighlighter for SyntectHighlighter {
     fn language(&self) -> SharedString {
         self.language.clone()
@@ -129,6 +136,7 @@ impl InputHighlighter for SyntectHighlighter {
 ///
 /// `highlights` is ordered and non-overlapping, so the first candidate is found
 /// by binary search instead of scanning the whole document on every frame.
+#[cfg(feature = "syntax")]
 fn resolve_styles(
     highlights: &[(Range<usize>, &'static str)],
     range: &Range<usize>,
@@ -161,6 +169,7 @@ fn resolve_styles(
     runs
 }
 
+#[cfg(feature = "syntax")]
 fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
     let scope = scope.build_string();
     // Other grammars, including reStructuredText, use the same markup prefixes.
@@ -204,6 +213,7 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
 /// (`#`, `**`, a list bullet) takes its construct's name rather than
 /// `punctuation`, the way VS Code colors it. Lists and links name only their
 /// marker and URL: the list item's own text stays plain.
+#[cfg(feature = "syntax")]
 fn markup_name(scope: &str) -> Option<&'static str> {
     const NAMES: &[(&[&str], &str)] = &[
         (
@@ -248,6 +258,7 @@ fn markup_fallback(root: &str) -> Option<&'static str> {
     })
 }
 
+#[cfg(feature = "syntax")]
 fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
     let mut starts = Vec::new();
     let mut ranges = Vec::new();
@@ -320,7 +331,7 @@ impl HighlightStyleResolver for SyntaxStyles {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "syntax"))]
 mod tests {
     use super::*;
 

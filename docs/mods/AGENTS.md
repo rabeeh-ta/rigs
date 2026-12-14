@@ -91,8 +91,10 @@ Rules:
   is plenty for status; refresh on click for anything heavier.
 - Read `theme()` in `render` and use its colors, so the page follows the
   user's theme (dark, light, Dracula).
-- No HTML, CSS, DOM or Node APIs. `fetch` works for http(s). Programs on this
-  Mac can't run; everything happens on the servers through `exec`.
+- No HTML, CSS, DOM or Node APIs, and no `fetch` or WebSockets: programs on
+  this Mac can't run and mods don't reach the network themselves. Everything
+  happens on the servers through `exec`; to call an HTTP API, run `curl` there
+  (`exec("curl -fsS http://localhost:8080/health")`).
 
 ## The `rigs` module
 

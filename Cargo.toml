@@ -17,7 +17,8 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.14" }
 gpui-base = { path = "vendor/gpui-kit/crates/base" }
 # Mods: the QuickJS runtime Herdr runs its mods on (crates/herdr-shell, Apache-2.0).
-herdr-shell = { path = "crates/herdr-shell" }
+# Without the JIT, fetch/WebSocket and crypto: Rigs mods reach servers via rigs.exec.
+herdr-shell = { path = "crates/herdr-shell", default-features = false, features = ["quickjs"] }
 
 anyhow = "1"
 async-channel = "2"

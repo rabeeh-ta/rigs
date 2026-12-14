@@ -639,7 +639,7 @@ fn capabilities(name: &str) -> Capabilities {
         .write_roots([data])
         // Mods reach servers through `rigs.exec`; nothing runs on this Mac.
         .execute(ExecuteGrant::Denied)
-        .network(NetworkGrant::Unrestricted)
+        .network(NetworkGrant::Denied)
         .storage(true)
         .clipboard_read(false)
         .clipboard_write(true)
@@ -672,6 +672,36 @@ pub struct ModPage {
     root: Option<Entity<ShellRoot>>,
     error: Option<String>,
     _watch: Option<Watcher>,
+    /// After a failed load: waits for the mod's files to change, then retries.
+    _retry: Option<gpui::Task<()>>,
+}
+
+/// Changes when any file in a mod's folder (not node_modules/.git) changes.
+fn tree_stamp(dir: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(dir: &Path, h: &mut std::collections::hash_map::DefaultHasher, depth: u8) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name();
+            if name == "node_modules" || name == ".git" {
+                continue;
+            }
+            let path = e.path();
+            name.hash(h);
+            if let Ok(m) = e.metadata() {
+                m.len().hash(h);
+                m.modified().ok().hash(h);
+                if m.is_dir() && depth < 4 {
+                    walk(&path, h, depth + 1);
+                }
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    walk(dir, &mut h, 0);
+    h.finish()
 }
 
 impl ModPage {
@@ -679,13 +709,14 @@ impl ModPage {
         // Load once this page exists: a script's init must not run inside the
         // update that is creating it (it may read Rigs state that is mid-update).
         cx.defer_in(window, |p: &mut ModPage, window, cx| p.load(window, cx));
-        ModPage { binding, loading: true, root: None, error: None, _watch: None }
+        ModPage { binding, loading: true, root: None, error: None, _watch: None, _retry: None }
     }
 
     pub fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.loading = false;
         self.root = None;
         self._watch = None;
+        self._retry = None;
         self.error = None;
         let Some(runtime) = registry(cx).read(cx).runtime.clone() else {
             self.error = Some(registry(cx).read(cx).runtime_error.clone().unwrap_or_else(|| "The mod runtime isn't available.".into()));
@@ -702,7 +733,20 @@ impl ModPage {
                 self._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", self.binding.name)).ok();
                 self.root = Some(root);
             }
-            Err(e) => self.error = Some(format!("{e:#}")),
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                // No watcher without a loaded root: poll the folder instead, so
+                // saving a fix reloads the page, as its error card promises.
+                let stamp = tree_stamp(&dir);
+                self._retry = Some(cx.spawn_in(window, async move |this, cx| loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let d = dir.clone();
+                    if cx.background_executor().spawn(async move { tree_stamp(&d) }).await != stamp {
+                        let _ = this.update_in(cx, |p, window, cx| p.load(window, cx));
+                        break;
+                    }
+                }));
+            }
         }
         cx.notify();
     }
@@ -893,6 +937,19 @@ mod tests {
         // Every function is declared in rigs.d.ts and every declaration exists;
         // a mismatch would stop mods from loading at all.
         super::module(super::Binding { name: "t".into(), server: None, session: None }).validate().expect("rigs module and rigs.d.ts agree");
+    }
+
+    #[test]
+    fn types_match_the_slim_engine() {
+        // Rigs builds the engine without fetch/WebSocket/crypto; the types
+        // written for mod authors must not offer them.
+        let d = herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default());
+        for gone in ["declare function fetch", "declare module \"websocket\"", "declare module \"crypto\"", "declare module \"zlib\""] {
+            assert!(!d.contains(gone), "{gone}");
+        }
+        for kept in ["declare module \"path\"", "declare module \"url\"", "declare module \"buffer\"", "declare const process"] {
+            assert!(d.contains(kept), "{kept}");
+        }
     }
 
     #[test]

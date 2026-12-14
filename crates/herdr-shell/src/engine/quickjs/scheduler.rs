@@ -1,3 +1,5 @@
+// RIGS: some helpers serve only fetch/WebSocket (the `network` feature).
+#![cfg_attr(not(feature = "network"), allow(dead_code))]
 //! Promises, timers and task ownership on GPUI's foreground executor
 //! (design doc §12).
 //!

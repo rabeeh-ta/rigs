@@ -484,6 +484,8 @@ impl EntityStore {
                 .tab_size(tab);
             state.set_readonly(options.readonly, cx);
             state.set_editor_style(style);
+            // RIGS: highlighting is optional (the `syntax` feature).
+            #[cfg(feature = "syntax")]
             state.set_highlighter_factory(
                 Rc::new(|language| {
                     crate::syntax::SyntectHighlighter::new(language).map(|highlighter| {

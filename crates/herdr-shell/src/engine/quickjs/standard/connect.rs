@@ -1,3 +1,5 @@
+// RIGS: some helpers serve only fetch/WebSocket (the `network` feature).
+#![cfg_attr(not(feature = "network"), allow(dead_code))]
 use std::{
     collections::VecDeque,
     io,

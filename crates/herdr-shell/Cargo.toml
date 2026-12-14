@@ -14,17 +14,25 @@ path = "src/lib.rs"
 [features]
 # HERDR: retained, description-only checks for embedded applications.
 render-test-support = []
-default = ["quickjs"]
+# RIGS: networking (fetch, WebSocket) and the crypto/zlib modules are optional,
+# so an embedder that doesn't hand mods the network can leave them out.
+default = ["quickjs", "network", "crypto", "syntax"]
 # The scripting engine. See `src/engine/mod.rs` for the surface an engine has
 # to provide; QuickJS is the only implementation today, and the feature exists
 # so a second one can be added without the seam having to be invented first.
 quickjs = [
     "dep:rquickjs",
     "dep:rquickjs-jit",
-    "dep:quickjs-jit-stdlib",
-    "dep:reqwest",
-    "dep:tungstenite",
+    "dep:llrt_buffer",
+    "dep:llrt_path",
+    "dep:llrt_url",
 ]
+# `fetch` and the `websocket` module.
+network = ["quickjs", "dep:reqwest", "dep:tungstenite"]
+# The `crypto` and `zlib` modules and the `crypto` global.
+crypto = ["quickjs", "dep:quickjs-jit-stdlib"]
+# Syntax colors in the code editor component.
+syntax = ["dep:syntect"]
 
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
@@ -38,7 +46,13 @@ rquickjs = { package = "quickjs-jit", version = "0.12.11", git = "https://github
     "loader",
     "jit-abi",
 ], optional = true }
-rquickjs-jit = { package = "quickjs-jit-runtime", version = "0.12.11", git = "https://github.com/longbridge/quickjs-jit", rev = "96593cd7a54440ac060a391b8baea7e9a3cf1393", features = ["compiler"], optional = true }
+rquickjs-jit = { package = "quickjs-jit-runtime", version = "0.12.11", git = "https://github.com/longbridge/quickjs-jit", rev = "96593cd7a54440ac060a391b8baea7e9a3cf1393", optional = true }
+# RIGS: the stdlib facade's three always-on modules, used directly so its crypto
+# and zlib stay optional. Same LLRT revision as the facade pins.
+llrt_buffer = { git = "https://github.com/awslabs/llrt", rev = "7b95c82a9b15e7ddfb2778eca4b5a63111e74f51", optional = true }
+llrt_path = { git = "https://github.com/awslabs/llrt", rev = "7b95c82a9b15e7ddfb2778eca4b5a63111e74f51", optional = true }
+llrt_url = { git = "https://github.com/awslabs/llrt", rev = "7b95c82a9b15e7ddfb2778eca4b5a63111e74f51", optional = true }
+url = "2"
 # The stdlib facade pins LLRT modules and shares our VM through rquickjs-compat.
 quickjs-jit-stdlib = { version = "0.12.7", git = "https://github.com/longbridge/quickjs-jit", rev = "605da483611a3548edb8c33fdff602e3f5f42076", optional = true }
 # The date type `gpui_base::Date` is built from, for the calendar binding. Same
@@ -74,7 +88,7 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "parsing",
     "default-syntaxes",
     "regex-fancy",
-] }
+], optional = true }
 smol = "2"
 # Only to find the files an SVG image references; GPUI's version, which renders it.
 usvg = { version = "0.46", default-features = false }
@@ -82,6 +96,8 @@ tracing = "0.1.41"
 
 [dev-dependencies]
 tempfile = "3"
+# RIGS: shipped mods run on the interpreter; only the tests compare the JIT tier.
+rquickjs-jit = { package = "quickjs-jit-runtime", version = "0.12.11", git = "https://github.com/longbridge/quickjs-jit", rev = "96593cd7a54440ac060a391b8baea7e9a3cf1393", features = ["compiler"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]

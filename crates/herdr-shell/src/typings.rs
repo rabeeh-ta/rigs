@@ -347,7 +347,7 @@ pub(crate) fn declarations_with_components(components: &crate::FrozenComponentRe
     out.push_str(FPS_IMPORTS);
     out.push_str(FPS);
     out.push_str("}\n");
-    out.push_str(STANDARD_RUNTIME);
+    out.push_str(&standard_runtime());
     out.push_str(&host_modules());
     out.push_str(WINDOW_GLOBAL);
     out
@@ -3910,6 +3910,31 @@ const CAPABILITIES: &str = r#"
     flush(): Promise<void>;
   }
 "#;
+
+/// RIGS: `STANDARD_RUNTIME` without the modules this build leaves out, so a
+/// script's types never promise `fetch` or `crypto` that aren't there.
+fn standard_runtime() -> String {
+    #[allow(unused_mut)]
+    let mut text = STANDARD_RUNTIME.to_owned();
+    #[cfg(not(feature = "crypto"))]
+    for name in ["crypto", "zlib"] {
+        text = without_block(&text, &format!("declare module \"{name}\" {{"), "\n}\n");
+    }
+    #[cfg(not(feature = "network"))]
+    {
+        text = without_block(&text, "declare module \"websocket\" {", "\n}\n");
+        text = without_block(&text, "interface ShellFetchResponse {", "Promise<ShellFetchResponse>;\n");
+    }
+    text
+}
+
+/// Removes from `start` through the first `end` after it.
+#[allow(dead_code)]
+fn without_block(text: &str, start: &str, end: &str) -> String {
+    let Some(from) = text.find(start) else { return text.to_owned() };
+    let Some(len) = text[from..].find(end) else { return text.to_owned() };
+    format!("{}{}", &text[..from], &text[from + len + end.len()..])
+}
 
 const STANDARD_RUNTIME: &str = r#"
 declare module "buffer" {

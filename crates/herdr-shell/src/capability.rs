@@ -16,7 +16,7 @@ use cap_std::{ambient_authority, fs::Dir};
 /// desktop has registered for its scheme, which is a considerably larger thing
 /// than opening a page.
 pub(crate) fn is_openable_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|parsed| {
+    url::Url::parse(url).is_ok_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
     })
 }

@@ -182,11 +182,11 @@ fn denied_image() -> ImageCacheError {
     )
 }
 
-fn image_url(capabilities: &Capabilities, value: &str) -> Result<reqwest::Url, ImageCacheError> {
+fn image_url(capabilities: &Capabilities, value: &str) -> Result<url::Url, ImageCacheError> {
     if !is_openable_url(value) {
         return Err(denied_image());
     }
-    let url = reqwest::Url::parse(value).map_err(|_| denied_image())?;
+    let url = url::Url::parse(value).map_err(|_| denied_image())?;
     // Do not turn document-supplied userinfo into implicit HTTP credentials.
     if !url.username().is_empty() || url.password().is_some() {
         return Err(denied_image());
@@ -206,7 +206,7 @@ fn image_url(capabilities: &Capabilities, value: &str) -> Result<reqwest::Url, I
 async fn request_image(
     client: Arc<dyn HttpClient>,
     capabilities: Capabilities,
-    mut url: reqwest::Url,
+    mut url: url::Url,
 ) -> Result<Vec<u8>, ImageCacheError> {
     for redirects in 0..=MAX_REDIRECTS {
         url = image_url(&capabilities, url.as_str())?;
