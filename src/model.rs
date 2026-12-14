@@ -131,6 +131,10 @@ pub fn open_server(window: &mut Window, cx: &mut App, id: Uuid, section: Option<
     }
     m.update(cx, |m, cx| {
         m.route = Route::Server(id);
+        // One server's sections open at a time in the sidebar; the others
+        // fold up but stay connected.
+        let others: Vec<Uuid> = m.workspaces.keys().copied().filter(|k| *k != id).collect();
+        m.folded.extend(others);
         m.folded.remove(&id);
         cx.notify();
     });
