@@ -473,6 +473,127 @@ impl FilesView {
         cx.notify();
     }
 
+    fn toggle_bookmarks_bar(&mut self, cx: &mut Context<Self>) {
+        crate::model::update_settings(cx, |s| s.bookmarks_bar = !s.bookmarks_bar);
+        cx.notify();
+    }
+
+    /// The bookmarks button at the right of the toolbar, with its dropdown.
+    fn bookmarks_menu(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        let t2 = t.clone();
+        let trigger_t = t.clone();
+        gpui_base::Popover::new("fm-bm-menu")
+            .anchor(gpui::Anchor::TopRight)
+            .offset(px(4.))
+            .trigger_with(move |open, _, _| {
+                ui::icon_trigger(&trigger_t, "bookmark", open).into_any_element()
+            })
+            .content(move |_, _, cx| {
+                let t = t2.clone();
+                let popover = cx.entity().downgrade();
+                let Some(view) = weak.upgrade() else { return div().into_any_element() };
+                let v = view.read(cx);
+                let (path, marks, bar_on) = (v.path.clone(), v.bookmarks.clone(), crate::model::settings(cx).bookmarks_bar);
+                let labels = bookmark_labels(&marks);
+                let here = marks.iter().any(|b| *b == path);
+                let (hover, fg, muted, dim, accent) = (t.hover, t.foreground, t.muted, t.dim, t.accent);
+                let row = |id: SharedString| h_flex().id(id).h(px(28.)).px(px(8.)).gap(px(8.)).items_center().rounded(px(5.)).cursor_pointer().hover(move |s| s.bg(hover)).text_size(px(12.5));
+                let kbd = |k: &'static str| div().ml_auto().pl(px(12.)).text_size(px(11.)).text_color(dim).child(k);
+                let close = {
+                    let popover = popover.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        let _ = popover.update(cx, |p, cx| p.dismiss(window, cx));
+                    }
+                };
+                let mut list = v_flex()
+                    .w(px(300.))
+                    .p(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.popover)
+                    .shadow_lg()
+                    .child(div().px(px(8.)).pt(px(4.)).pb(px(6.)).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(dim).child("Bookmarks"));
+                {
+                    let (weak, close) = (view.downgrade(), close.clone());
+                    list = list.child(
+                        row("bm-toggle-here".into())
+                            .text_color(fg)
+                            .child(if here { ui::icon("star-filled", 13., accent) } else { ui::icon("star", 13., muted) })
+                            .child(if here { "Remove this folder" } else { "Bookmark this folder" })
+                            .child(kbd("⌘D"))
+                            .on_click(move |_, window, cx| {
+                                close(window, cx);
+                                let _ = weak.update(cx, |v, cx| v.toggle_bookmark(cx));
+                            }),
+                    );
+                }
+                list = list.child(div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(t.border));
+                if marks.is_empty() {
+                    list = list.child(div().px(px(8.)).py(px(8.)).text_size(px(12.)).text_color(dim).child("No bookmarks yet. Open a folder and press ⌘D."));
+                }
+                for (i, (p, label)) in marks.iter().zip(labels).enumerate() {
+                    let current = *p == path;
+                    let group: SharedString = format!("bmm-{i}").into();
+                    let (go, rm) = (p.clone(), p.clone());
+                    let (weak_go, weak_rm, close) = (view.downgrade(), view.downgrade(), close.clone());
+                    list = list.child(
+                        row(format!("bmm-{i}").into())
+                            .group(group.clone())
+                            .h(px(36.))
+                            .child(ui::icon("folder", 14., if current { accent } else { muted }))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().text_color(fg).when(current, |d| d.font_weight(FontWeight::MEDIUM)).child(label))
+                                    .child(div().truncate().font_family(MONO).text_size(px(10.5)).text_color(dim).child(p.clone())),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("bmm-x-{i}")))
+                                    .flex_none()
+                                    .size(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .invisible()
+                                    .group_hover(group, |s| s.visible())
+                                    .hover(move |s| s.bg(t.control_hover))
+                                    .tooltip(|_, cx| cx.new(|_| ui::Tip("Remove bookmark".into())).into())
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let _ = weak_rm.update(cx, |v, cx| v.remove_bookmark(&rm, cx));
+                                    })
+                                    .child(ui::icon("x", 12., dim)),
+                            )
+                            .on_click(move |_, window, cx| {
+                                close(window, cx);
+                                let _ = weak_go.update(cx, |v, cx| v.go(go.clone(), window, cx));
+                            }),
+                    );
+                }
+                list = list.child(div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(t.border));
+                {
+                    let weak = view.downgrade();
+                    list = list.child(
+                        row("bm-bar".into())
+                            .text_color(fg)
+                            .child(if bar_on { ui::icon("check", 13., accent).into_any_element() } else { div().size(px(13.)).into_any_element() })
+                            .child("Show bookmarks bar")
+                            .child(kbd("⌘⇧B"))
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |v, cx| v.toggle_bookmarks_bar(cx));
+                            }),
+                    );
+                }
+                list.into_any_element()
+            })
+            .into_any_element()
+    }
+
     fn remove_bookmark(&mut self, path: &str, cx: &mut Context<Self>) {
         self.bookmarks.retain(|b| b != path);
         save_bookmarks(&self.ctx.server.id.to_string(), &self.bookmarks);
@@ -480,7 +601,7 @@ impl FilesView {
     }
 
     fn bookmarks_bar(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.bookmarks.is_empty() {
+        if self.bookmarks.is_empty() || !crate::model::model(cx).read(cx).settings.bookmarks_bar {
             return None;
         }
         let (hover, fg, muted, dim, accent, active_bg) = (t.control_hover, t.foreground, t.muted, t.dim, t.accent, t.control);
@@ -728,6 +849,7 @@ impl FilesView {
             "]" if cmd => self.go_forward(window, cx),
             "r" if cmd => self.reload(cx),
             "d" if cmd => self.toggle_bookmark(cx),
+            "b" if cmd && shift => self.toggle_bookmarks_bar(cx),
             "c" if cmd && !self.selected.is_empty() => self.act(Act::CopyPath, window, cx),
             _ => return,
         }
@@ -1627,6 +1749,7 @@ impl FilesView {
             } else {
                 ui::icon_button(t, "fm-refresh", "refresh-cw", "Refresh (⌘R)", cx.listener(|v, _, _, cx| v.reload(cx))).into_any_element()
             })
+            .child(self.bookmarks_menu(t, cx))
     }
 
     fn breadcrumb(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

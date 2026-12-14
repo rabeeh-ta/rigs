@@ -135,6 +135,8 @@ pub struct Settings {
     pub server_sort: String,
     pub sidebar_collapsed: bool,
     pub notifications: bool,
+    /// Files: show bookmarked folders as a bar under the path (⌘⇧B).
+    pub bookmarks_bar: bool,
 }
 
 impl Default for Settings {
@@ -152,6 +154,7 @@ impl Default for Settings {
             server_sort: "name".into(),
             sidebar_collapsed: false,
             notifications: true,
+            bookmarks_bar: false,
         }
     }
 }
