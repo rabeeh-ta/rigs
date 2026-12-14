@@ -33,6 +33,7 @@ pub struct Ctx {
 pub fn make(section: Section, ctx: Ctx, window: &mut Window, cx: &mut App) -> AnyView {
     match section {
         Section::Overview => cx.new(|cx| overview::OverviewView::new(ctx, window, cx)).into(),
+        Section::Mod(id) => crate::mods::server_page(id, ctx, window, cx),
         Section::Terminal => cx.new(|cx| terminal::TerminalSection::new(ctx, window, cx)).into(),
         Section::Files => cx.new(|cx| files::FilesView::new(ctx, window, cx)).into(),
         Section::Logs => cx.new(|cx| logs::LogsView::new(ctx, window, cx)).into(),

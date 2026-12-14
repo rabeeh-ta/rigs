@@ -311,6 +311,7 @@ pub fn install(cx: &mut App, palette_name: &str) {
         t.dracula();
     }
     cx.set_global(t);
+    crate::mods::apply_theme(cx);
 }
 
 impl Theme {

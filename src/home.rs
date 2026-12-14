@@ -20,6 +20,11 @@ impl Home {
             "forwards" => HomePage::Forwards,
             "access" => HomePage::Access,
             "channels" => HomePage::Channels,
+            "mods" => HomePage::Mods,
+            p if p.starts_with("mod:") => match crate::mods::registry(cx).read(cx).by_name(&p[4..]) {
+                Some(m) => HomePage::Mod(m.id),
+                None => HomePage::Mods,
+            },
             _ => HomePage::Servers,
         };
         crate::model::go(cx, crate::model::Route::Home(route));
@@ -37,6 +42,8 @@ impl Home {
             }
             ("access", "scan") => self.access.update(cx, |p, cx| p.scan_all(cx)),
             ("access", "add") => self.access.update(cx, |p, cx| p.open_add(None, window, cx)),
+            ("mods", "new") => self.mods.update(cx, |p, cx| p.open_new(window, cx)),
+            ("mods", "git") => self.mods.update(cx, |p, cx| p.open_git(window, cx)),
             _ => {}
         }
     }
@@ -48,6 +55,9 @@ pub struct Home {
     scripts: Entity<crate::scripts::ScriptsPage>,
     forwards: Entity<crate::forwards::ForwardsPage>,
     access: Entity<crate::access::AccessPage>,
+    mods: Entity<crate::mods_page::ModsPage>,
+    /// Workspace mod pages, by mod id, with the reload generation they were made at.
+    mod_pages: std::collections::HashMap<u32, (u64, Entity<crate::mods::ModPage>)>,
     keys: Vec<LocalKey>,
     ssh_version: Option<String>,
     setup_step: usize,
@@ -77,7 +87,9 @@ impl Home {
         let scripts = cx.new(|cx| crate::scripts::ScriptsPage::new(window, cx));
         let forwards = cx.new(|cx| crate::forwards::ForwardsPage::new(window, cx));
         let access = cx.new(|cx| crate::access::AccessPage::new(window, cx));
-        let mut h = Home { search, channels, scripts, forwards, access, keys: vec![], ssh_version: None, setup_step: 0, _subs: vec![sub, obs, upd] };
+        let mods = cx.new(|cx| crate::mods_page::ModsPage::new(window, cx));
+        let mods_obs = cx.observe(&crate::mods::registry(cx), |_, _, cx| cx.notify());
+        let mut h = Home { search, channels, scripts, forwards, access, mods, mod_pages: Default::default(), keys: vec![], ssh_version: None, setup_step: 0, _subs: vec![sub, obs, upd, mods_obs] };
         h.scan_local(cx);
         h
     }
@@ -607,7 +619,7 @@ pub fn confirm_delete(_window: &mut Window, cx: &mut App, s: Server) {
 }
 
 impl Render for Home {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = ui::t(cx);
         let page = match model::model(cx).read(cx).route {
             Route::Home(p) => p,
@@ -618,13 +630,34 @@ impl Render for Home {
             HomePage::Scripts => return div().size_full().child(self.scripts.clone()).into_any_element(),
             HomePage::Forwards => return div().size_full().child(self.forwards.clone()).into_any_element(),
             HomePage::Access => return div().size_full().child(self.access.clone()).into_any_element(),
+            HomePage::Mods => return div().size_full().child(self.mods.clone()).into_any_element(),
+            HomePage::Mod(id) => {
+                let reg = crate::mods::registry(cx);
+                let (name, generation) = {
+                    let r = reg.read(cx);
+                    (r.workspace_mods().find(|m| m.id == id).map(|m| m.name.clone()), r.generation(id))
+                };
+                let Some(name) = name else {
+                    self.mod_pages.remove(&id);
+                    return div().size_full().child(self.mods.clone()).into_any_element();
+                };
+                let page = match self.mod_pages.get(&id) {
+                    Some((g, p)) if *g == generation => p.clone(),
+                    _ => {
+                        let p = crate::mods::workspace_page(name, window, cx);
+                        self.mod_pages.insert(id, (generation, p.clone()));
+                        p
+                    }
+                };
+                return div().size_full().child(page).into_any_element();
+            }
             _ => {}
         }
         let body = match page {
             HomePage::Servers => self.render_servers(&t, cx),
             HomePage::SshSetup => self.render_ssh_setup(&t, cx),
             HomePage::Settings => self.render_settings(&t, cx),
-            HomePage::Channels | HomePage::Scripts | HomePage::Forwards | HomePage::Access => unreachable!(),
+            HomePage::Channels | HomePage::Scripts | HomePage::Forwards | HomePage::Access | HomePage::Mods | HomePage::Mod(_) => unreachable!(),
         };
         div().id("home-scroll").size_full().overflow_y_scroll().child(div().px(px(28.)).py(px(24.)).child(body)).into_any_element()
     }

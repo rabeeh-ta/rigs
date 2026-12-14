@@ -9,6 +9,8 @@ mod connection;
 mod home;
 mod keychain;
 mod model;
+mod mods;
+mod mods_page;
 mod net;
 mod overlay;
 mod forwards;
@@ -54,6 +56,7 @@ fn main() {
         let overlay = overlay::init(cx);
         updater::init(cx);
         forwards::init(cx);
+        mods::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &CheckForUpdates, cx| updater::check_now(cx));

@@ -27,6 +27,8 @@ pub enum Section {
     Backup,
     SshKeys,
     Alerts,
+    /// A mod's page, by its id in the mod registry.
+    Mod(u32),
 }
 
 impl Section {
@@ -59,6 +61,7 @@ impl Section {
             Section::Backup => "Backup",
             Section::SshKeys => "SSH Access",
             Section::Alerts => "Alerts",
+            Section::Mod(id) => crate::mods::label(id),
         }
     }
 
@@ -76,6 +79,7 @@ impl Section {
             Section::Backup => "archive-restore",
             Section::SshKeys => "key-round",
             Section::Alerts => "bell",
+            Section::Mod(id) => crate::mods::icon(id),
         }
     }
 }
@@ -114,6 +118,11 @@ pub struct Workspace {
     tasks: Vec<Task<()>>,
     /// Waits for the network to come back, then reconnects.
     net_watch: Option<Task<()>>,
+    /// Which mods' `when` tests passed here, and for which registry revision.
+    mod_ok: std::collections::BTreeMap<u32, bool>,
+    mod_rev: u64,
+    mod_task: Option<Task<()>>,
+    _mods_sub: Option<Subscription>,
 }
 
 const HOST_SCRIPT: &str = r#"echo "===HOST==="; hostname
@@ -137,7 +146,12 @@ impl Workspace {
             connected_at: None,
             tasks: vec![],
             net_watch: None,
+            mod_ok: Default::default(),
+            mod_rev: u64::MAX,
+            mod_task: None,
+            _mods_sub: None,
         };
+        w._mods_sub = Some(cx.observe(&crate::mods::registry(cx), |w, _, cx| w.mods_changed(cx)));
         w.connect(window, cx);
         w
     }
@@ -189,6 +203,8 @@ impl Workspace {
                     w.connected_at = Some(Instant::now());
                     crate::model::touch_connected(cx, id);
                     w.start_health(cx);
+                    w.mod_rev = u64::MAX;
+                    w.mods_changed(cx);
                 }
                 Err((e, offline)) => {
                     w.conn = Conn::Failed(format!("{e:#}"));
@@ -306,8 +322,51 @@ impl Workspace {
     }
 
     pub fn select(&mut self, section: Section, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show(section, cx);
+    }
+
+    pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
+    }
+
+    /// The mod pages this server shows, in sidebar order.
+    pub fn mod_sections(&self, cx: &App) -> Vec<Section> {
+        crate::mods::registry(cx).read(cx).server_mods().filter(|m| m.when.is_none() || self.mod_ok.get(&m.id) == Some(&true)).map(|m| Section::Mod(m.id)).collect()
+    }
+
+    /// Drops pages of mods that went away and re-runs the `when` tests when
+    /// the set of mods changed.
+    fn mods_changed(&mut self, cx: &mut Context<Self>) {
+        let reg = crate::mods::registry(cx);
+        let live: std::collections::BTreeSet<u32> = reg.read(cx).server_mods().map(|m| m.id).collect();
+        self.views.retain(|s, _| !matches!(s, Section::Mod(id) if !live.contains(id)));
+        if matches!(self.section, Section::Mod(id) if !live.contains(&id)) {
+            self.section = Section::Overview;
+        }
+        let rev = reg.read(cx).revision;
+        if rev == self.mod_rev {
+            cx.notify();
+            return;
+        }
+        self.mod_rev = rev;
+        let Some(session) = self.session() else { return };
+        let Some((script, ids)) = crate::mods::when_script(reg.read(cx)) else {
+            self.mod_ok.clear();
+            cx.notify();
+            return;
+        };
+        self.mod_task = Some(remote::run(
+            cx,
+            move || session.exec_timeout(&script, std::time::Duration::from_secs(20)).map(|o| crate::mods::parse_when(&o.stdout)).unwrap_or_default(),
+            move |w: &mut Workspace, found, cx| {
+                w.mod_ok = ids.iter().map(|id| (*id, found.get(id) == Some(&true))).collect();
+                if matches!(w.section, Section::Mod(id) if w.mod_ok.get(&id) == Some(&false)) {
+                    w.section = Section::Overview;
+                }
+                cx.notify();
+            },
+        ));
     }
 
     fn view_for(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {

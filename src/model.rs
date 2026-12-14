@@ -15,6 +15,10 @@ pub enum HomePage {
     Forwards,
     Access,
     Settings,
+    /// Workspace → Mods: the installed mods.
+    Mods,
+    /// A mod's workspace page, by its id.
+    Mod(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

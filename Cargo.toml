@@ -16,6 +16,8 @@ gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "runtime_shaders"] }
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.14" }
 gpui-base = { path = "vendor/gpui-kit/crates/base" }
+# Mods: the QuickJS runtime Herdr runs its mods on (crates/herdr-shell, Apache-2.0).
+herdr-shell = { path = "crates/herdr-shell" }
 
 anyhow = "1"
 async-channel = "2"
@@ -33,14 +35,26 @@ libc = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
 jiff = "0.2"
 sha2 = "0.10"
+smol = "2"
+# Moving removed mods to the Trash, the way Finder does.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
 alacritty_terminal = "0.25"
 
+[workspace]
+members = ["crates/herdr-shell"]
+exclude = ["crates/herdr-shell/rquickjs-compat", "vendor/gpui-kit", "vendor/gpui-pre", "vendor/gpui-pre-apple", "vendor/gpui-pre-macos", "vendor/quickjs-jit-runtime"]
+resolver = "2"
+
 [patch.crates-io]
+rquickjs = { path = "crates/herdr-shell/rquickjs-compat" }
 # HERDR: production frame capture without test-support dependencies.
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 # HERDR: an idle window stops waking every vsync.
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+
+[patch."https://github.com/longbridge/quickjs-jit"]
+quickjs-jit-runtime = { path = "vendor/quickjs-jit-runtime" }
 
 [profile.dev]
 debug = "line-tables-only"

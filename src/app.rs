@@ -23,7 +23,10 @@ impl RigsApp {
             let tail = parts.next().unwrap_or("").to_owned();
             let Some(id) = self.model.read(cx).servers.iter().find(|s| s.name == name).map(|s| s.id) else { return };
             let (section, action) = tail.split_once('+').map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or((tail.clone(), String::new()));
-            let section = crate::workspace::Section::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(&section) || format!("{s:?}").eq_ignore_ascii_case(&section));
+            let section = crate::workspace::Section::ALL
+                .into_iter()
+                .find(|s| s.label().eq_ignore_ascii_case(&section) || format!("{s:?}").eq_ignore_ascii_case(&section))
+                .or_else(|| crate::mods::registry(cx).read(cx).by_name(&section).map(|m| crate::workspace::Section::Mod(m.id)));
             crate::model::open_server(window, cx, id, section);
             if !action.is_empty() {
                 let action = action.clone();
@@ -62,6 +65,7 @@ impl RigsApp {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         cx.observe(&overlay, |_, _, cx| cx.notify()).detach();
         cx.observe(&crate::forwards::manager(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe(&crate::mods::registry(cx), |_, _, cx| cx.notify()).detach();
         let home = cx.new(|cx| Home::new(window, cx));
         RigsApp { model, overlay, home }
     }
@@ -164,7 +168,8 @@ impl RigsApp {
                 .when(open, |d| d.child(ui::icon(if folded { "chevron-right" } else { "chevron-down" }, 12., t.chrome_dim)));
             list.push(row.into_any_element());
             if open && !folded {
-                for section in Section::ALL {
+                let mod_sections = ws.as_ref().map(|w| w.read(cx).mod_sections(cx)).unwrap_or_default();
+                for section in Section::ALL.into_iter().chain(mod_sections) {
                     let active = active_server && sec == Some(section);
                     list.push(
                         Self::nav_item(t, SharedString::from(format!("sec-{id}-{section:?}")), section.icon(), section.label(), active, 14., None)
@@ -182,6 +187,7 @@ impl RigsApp {
             Self::nav_item(t, SharedString::from(format!("home-{page:?}")), icon, label, route == Route::Home(page), 0., trailing).on_click(move |_, _, cx| model::go(cx, Route::Home(page)))
         };
         let count = servers.len();
+        let workspace_mods: Vec<(u32, &'static str, &'static str)> = crate::mods::registry(cx).read(cx).workspace_mods().map(|m| (m.id, crate::mods::label(m.id), crate::mods::icon(m.id))).collect();
         v_flex()
             .w(px(236.))
             .h_full()
@@ -217,7 +223,15 @@ impl RigsApp {
                     }))
                     .child(home_item(HomePage::Scripts, "file-code", "Script Directory", None))
                     .child(home_item(HomePage::Access, "users", "Access", None))
-                    .child(home_item(HomePage::Channels, "bell", "Alert Channels", None)),
+                    .child(home_item(HomePage::Channels, "bell", "Alert Channels", None))
+                    .children(workspace_mods.into_iter().map(|(id, title, icon)| {
+                        Self::nav_item(t, SharedString::from(format!("home-mod-{id}")), icon, title, route == Route::Home(HomePage::Mod(id)), 0., None)
+                            .on_click(move |_, _, cx| model::go(cx, Route::Home(HomePage::Mod(id))))
+                    }))
+                    .child(home_item(HomePage::Mods, "puzzle", "Mods", {
+                        let n = crate::mods::registry(cx).read(cx).mods.iter().filter(|m| m.enabled).count();
+                        (n > 0).then(|| div().text_size(px(11.)).text_color(t.chrome_dim).child(n.to_string()).into_any_element())
+                    })),
             )
             .child(
                 v_flex()

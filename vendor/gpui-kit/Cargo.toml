@@ -3,7 +3,7 @@
 [workspace]
 members = [
     "crates/base",
-
+    "crates/fps",
 ]
 resolver = "2"
 

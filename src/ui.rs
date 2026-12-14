@@ -17,7 +17,9 @@ pub fn t(cx: &App) -> Theme {
 
 /// A Lucide icon from assets/icons.
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
-    svg().path(SharedString::from(format!("icons/{name}.svg"))).size(px(size)).flex_none().text_color(color)
+    // A name is a bundled icon; a path (a mod's icon) is used as it is.
+    let path = if name.contains('/') { SharedString::from(name.to_owned()) } else { SharedString::from(format!("icons/{name}.svg")) };
+    svg().path(path).size(px(size)).flex_none().text_color(color)
 }
 
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> impl IntoElement {
@@ -46,10 +48,13 @@ pub struct Button {
     loading: bool,
     small: bool,
     tooltip: Option<SharedString>,
+    /// Opens a menu: looks enabled without a click handler of its own, so the
+    /// click reaches the popover around it.
+    trigger: bool,
 }
 
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button { id: id.into(), label: label.into(), icon: None, kind: Kind::Secondary, on_click: None, disabled: false, loading: false, small: false, tooltip: None }
+    Button { id: id.into(), label: label.into(), icon: None, kind: Kind::Secondary, on_click: None, disabled: false, loading: false, small: false, tooltip: None, trigger: false }
 }
 
 pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
@@ -57,6 +62,11 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butt
 }
 
 impl Button {
+    pub fn trigger(mut self) -> Self {
+        self.trigger = true;
+        self
+    }
+
     pub fn kind(mut self, kind: Kind) -> Self {
         self.kind = kind;
         self
@@ -88,7 +98,7 @@ impl Button {
 
     pub fn render(self, t: &Theme) -> Stateful<Div> {
         let kind = self.kind;
-        let enabled = self.on_click.is_some() && !self.disabled && !self.loading;
+        let enabled = (self.on_click.is_some() || self.trigger) && !self.disabled && !self.loading;
         let fg = match kind {
             Kind::Primary => t.solid_foreground,
             Kind::Confirm => gpui::white(),
