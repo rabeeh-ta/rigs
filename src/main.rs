@@ -16,11 +16,12 @@ mod ssh;
 mod store;
 mod theme;
 mod ui;
+mod updater;
 mod workspace;
 
 use gpui::*;
 
-actions!(rigs_app, [Quit, About, Minimize, Zoom]);
+actions!(rigs_app, [Quit, About, Minimize, Zoom, CheckForUpdates]);
 
 fn main() {
     // OpenSSH runs us as its askpass helper to read a secret from the Keychain.
@@ -46,8 +47,10 @@ fn main() {
         let palette = model.read(cx).settings.palette.clone();
         theme::install(cx, &palette);
         let overlay = overlay::init(cx);
+        updater::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &CheckForUpdates, cx| updater::check_now(cx));
         cx.on_action(|_: &About, cx| overlay::toast(cx, ui::Tone::Accent, format!("Rigs {}", env!("CARGO_PKG_VERSION"))));
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
@@ -62,6 +65,7 @@ fn main() {
                 name: "Rigs".into(),
                 items: vec![
                     MenuItem::action("About Rigs", About),
+                    MenuItem::action("Check for Updates…", CheckForUpdates),
                     MenuItem::separator(),
                     MenuItem::action("Settings…", app::ShowSettings),
                     MenuItem::separator(),

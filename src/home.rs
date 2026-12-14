@@ -36,8 +36,9 @@ impl Home {
         });
         let model = model::model(cx);
         let obs = cx.observe(&model, |_, _, cx| cx.notify());
+        let upd = cx.observe(&crate::updater::updater(cx), |_, _, cx| cx.notify());
         let channels = cx.new(|cx| crate::channels::ChannelsPage::new(window, cx));
-        let mut h = Home { search, channels, keys: vec![], ssh_version: None, setup_step: 0, _subs: vec![sub, obs] };
+        let mut h = Home { search, channels, keys: vec![], ssh_version: None, setup_step: 0, _subs: vec![sub, obs, upd] };
         h.scan_local(cx);
         h
     }
@@ -171,7 +172,7 @@ impl Home {
 
         v_flex()
             .gap(px(18.))
-            .child(ui::page_header(t, "All Servers", Some(format!("{total} server{}", if total == 1 { "" } else { "s" }).into()), vec![]))
+            .child(ui::page_header(t, "All Servers", Some(format!("{total} server{}", if total == 1 { "" } else { "s" }).into()), vec![crate::updater::button(t, cx)]))
             .child(toolbar)
             .child(body)
             .into_any_element()

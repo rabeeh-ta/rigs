@@ -1,6 +1,10 @@
 #!/bin/bash
 # Builds Rigs in release mode and assembles dist/Rigs.app.
 # Usage: scripts/bundle.sh [--install]   (--install copies it to /Applications)
+#
+# Signing: ad-hoc by default. Set SIGN_IDENTITY (a certificate SHA-1 or name,
+# and optionally SIGN_KEYCHAIN) to sign with a real certificate; CI does this
+# with the Rigs certificate so the in-app updater accepts the build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -43,8 +47,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc sign so macOS keeps Keychain access stable between launches.
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} "$APP"
+else
+  # Ad-hoc sign so macOS keeps Keychain access stable between launches.
+  codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+fi
 
 echo "Built $APP ($VERSION)"
 if [ "${1:-}" = "--install" ]; then
