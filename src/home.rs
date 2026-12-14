@@ -223,7 +223,20 @@ impl Home {
                                     .when_some(s.kind.clone(), |d, k| d.child(kind_pill(t, &k)))
                                     .when_some(live, |d, c| d.child(ui::dot(c, 6.))),
                             )
-                            .child(div().text_size(px(12.)).font_family(MONO).text_color(t.muted).child(format!("{}{}", s.address(), if s.port != 22 { format!(":{}", s.port) } else { String::new() }))),
+                            .child({
+                                // One line, so a long host name can't make this card taller than the rest.
+                                let addr = format!("{}{}", s.address(), if s.port != 22 { format!(":{}", s.port) } else { String::new() });
+                                let tip = addr.clone();
+                                div()
+                                    .id(SharedString::from(format!("addr-{id}")))
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .font_family(MONO)
+                                    .text_color(t.muted)
+                                    .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone().into())).into())
+                                    .child(addr)
+                            }),
                     )
                     .child(
                         ui::primary(SharedString::from(format!("connect-{id}")), if live.is_some() { "Open" } else { "Connect" })
@@ -245,6 +258,7 @@ impl Home {
             )
             .child(
                 h_flex()
+                    .mt_auto()
                     .px(px(14.))
                     .py(px(8.))
                     .border_t_1()
