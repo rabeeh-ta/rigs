@@ -180,6 +180,12 @@ pub struct FilesView {
     pending_select: Option<String>,
     sizes: HashMap<String, SizeState>,
     du_queue: Vec<String>,
+    /// The streaming `du` run and the folders it is measuring.
+    du_stream: Option<crate::ssh::StreamHandle>,
+    /// Folders being measured, with what has come back for each so far.
+    du_inflight: HashMap<String, DuTally>,
+    du_buf: String,
+    _du_rx: Option<Task<()>>,
     du_running: bool,
     menu: Option<Menu>,
     transfers: Vec<Transfer>,
@@ -252,6 +258,10 @@ impl FilesView {
             pending_select: None,
             sizes: HashMap::new(),
             du_queue: vec![],
+            du_stream: None,
+            du_inflight: HashMap::new(),
+            du_buf: String::new(),
+            _du_rx: None,
             du_running: false,
             menu: None,
             transfers: vec![],
@@ -350,7 +360,9 @@ impl FilesView {
                 self.loaded = false;
             }
         }
-        // Folder sizes still queued for the old folder aren't needed any more.
+        // Folder sizes still being measured for the old folder aren't needed
+        // any more: stop du on the server too.
+        self.stop_du();
         for p in std::mem::take(&mut self.du_queue) {
             self.sizes.remove(&p);
         }
@@ -684,8 +696,8 @@ impl FilesView {
         let size_of = |x: &Entry| -> u64 {
             if x.is_dir {
                 match sizes.get(&model::join(path, &x.name)) {
-                    Some(SizeState::Done(n)) => *n,
-                    _ => 0,
+                    Some(SizeState::Done(n) | SizeState::Partial(n) | SizeState::Calc(n)) => *n,
+                    None => 0,
                 }
             } else {
                 x.size
@@ -1267,7 +1279,7 @@ impl FilesView {
             if self.du_queue.contains(&p) {
                 continue;
             }
-            self.sizes.insert(p.clone(), SizeState::Calc);
+            self.sizes.insert(p.clone(), SizeState::Calc(0));
             self.du_queue.push(p);
             added += 1;
         }
@@ -1282,30 +1294,123 @@ impl FilesView {
         if self.du_running || self.du_queue.is_empty() {
             return;
         }
-        let n = self.du_queue.len().min(3);
-        let batch: Vec<String> = self.du_queue.drain(..n).collect();
+        let batch: Vec<String> = std::mem::take(&mut self.du_queue);
         self.du_running = true;
+        self.du_inflight = batch.iter().map(|p| (p.clone(), DuTally::default())).collect();
+        self.du_buf.clear();
         let as_root = self.read_only();
-        let script = model::du_script(&batch);
-        let done = move |v: &mut Self, out: anyhow::Result<crate::ssh::Output>, cx: &mut Context<Self>| {
-            v.du_running = false;
-            let got: HashMap<String, u64> = out.map(|o| model::parse_du(&o.stdout).into_iter().collect()).unwrap_or_default();
-            for p in batch {
-                let s = got.get(&p).map(|n| SizeState::Done(*n)).unwrap_or(SizeState::Slow);
-                v.sizes.insert(p, s);
-            }
-            if v.sort == SortKey::Size {
-                v.recompute();
-            }
-            v.du_next(cx);
-            cx.notify();
-        };
         // du only reads.
-        if as_root {
-            sudo_exec(cx, &self.ctx.session.clone(), script, done);
-        } else {
-            crate::remote::exec(cx, &self.ctx.session, script, done).detach();
+        let script = model::du_script(&batch);
+        let session = self.ctx.session.clone();
+        if as_root && self.ctx.info.sudo != "yes" && !session.has_sudo_password() {
+            // sudo needs a password Rigs doesn't have yet: ask once, without streaming.
+            sudo_exec(cx, &session, script, move |v: &mut Self, out, cx| {
+                if let Ok(o) = out {
+                    v.du_ingest(&format!("{}\n", o.stdout), cx);
+                }
+                v.du_finished(cx);
+            });
+            return;
         }
+        let (tx, rx) = async_channel::unbounded::<String>();
+        match session.stream(&script, as_root, move |c| tx.send_blocking(c.to_owned()).is_ok()) {
+            Ok(h) => self.du_stream = Some(h),
+            Err(e) => {
+                overlay::toast(cx, Tone::Danger, format!("Couldn't measure folders: {e:#}"));
+                self.du_finished(cx);
+                return;
+            }
+        }
+        self._du_rx = Some(cx.spawn(async move |this, cx| {
+            while let Ok(mut chunk) = rx.recv().await {
+                while let Ok(more) = rx.try_recv() {
+                    chunk.push_str(&more);
+                }
+                if this.update(cx, |v, cx| v.du_ingest(&chunk, cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+            let _ = this.update(cx, |v, cx| v.du_finished(cx));
+        }));
+        cx.notify();
+    }
+
+    /// Takes the whole lines of `du` output received so far.
+    fn du_ingest(&mut self, chunk: &str, cx: &mut Context<Self>) {
+        self.du_buf.push_str(chunk);
+        let mut changed = false;
+        while let Some(i) = self.du_buf.find('\n') {
+            let line: String = self.du_buf.drain(..=i).collect();
+            let Some(l) = model::parse_du_line(line.trim_end_matches('\n')) else { continue };
+            let path = match &l {
+                model::DuLine::Dir { path, .. } | model::DuLine::Part { path, .. } => path.clone(),
+                model::DuLine::Fail(p) => p.clone(),
+            };
+            let Some(tally) = self.du_inflight.get_mut(&path) else { continue };
+            let result = match l {
+                model::DuLine::Dir { parts, own, .. } => {
+                    tally.parts = Some(parts);
+                    tally.bytes += own;
+                    tally.result()
+                }
+                model::DuLine::Part { bytes, .. } => {
+                    tally.done += 1;
+                    tally.bytes += bytes;
+                    tally.result()
+                }
+                model::DuLine::Fail(_) => Some(None),
+            };
+            match result {
+                Some(state) => {
+                    match state {
+                        Some(st) => self.sizes.insert(path.clone(), st),
+                        None => self.sizes.remove(&path),
+                    };
+                    self.du_inflight.remove(&path);
+                }
+                None => {
+                    let so_far = tally.bytes;
+                    self.sizes.insert(path.clone(), SizeState::Calc(so_far));
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            if self.sort == SortKey::Size {
+                self.recompute();
+            }
+            cx.notify();
+        }
+    }
+
+    /// The run ended: anything that never reported counts as too slow.
+    fn du_finished(&mut self, cx: &mut Context<Self>) {
+        for (p, tally) in std::mem::take(&mut self.du_inflight) {
+            if matches!(self.sizes.get(&p), Some(SizeState::Calc(_))) {
+                self.sizes.insert(p, SizeState::Partial(tally.bytes));
+            }
+        }
+        self.du_stream = None;
+        self._du_rx = None;
+        self.du_running = false;
+        if self.sort == SortKey::Size {
+            self.recompute();
+        }
+        self.du_next(cx);
+        cx.notify();
+    }
+
+    fn stop_du(&mut self) {
+        self.du_stream = None;
+        self._du_rx = None;
+        for (p, _) in std::mem::take(&mut self.du_inflight) {
+            if matches!(self.sizes.get(&p), Some(SizeState::Calc(_))) {
+                self.sizes.remove(&p);
+            }
+        }
+        self.du_buf.clear();
+        self.du_running = false;
     }
 
     fn size_label(&self, e: &Entry) -> Option<String> {
@@ -1314,8 +1419,12 @@ impl FilesView {
         }
         match self.sizes.get(&self.abs(&e.name)) {
             Some(SizeState::Done(n)) => Some(ui::bytes(*n as f64)),
-            Some(SizeState::Slow) => Some("> 8 s".into()),
-            Some(SizeState::Calc) => None,
+            // Took too long: show what was counted as a lower bound.
+            Some(SizeState::Partial(0)) => Some(format!("> {} s", model::DU_LIMIT)),
+            Some(SizeState::Partial(n)) => Some(format!("≥ {}", ui::bytes(*n as f64))),
+            // Still counting: the running total once there is one.
+            Some(SizeState::Calc(0)) => None,
+            Some(SizeState::Calc(n)) => Some(format!("{}…", ui::bytes(*n as f64))),
             None => Some("—".into()),
         }
     }
@@ -1892,7 +2001,7 @@ impl FilesView {
             }))
             .into_any_element());
         } else {
-            right.push(ui::button("fm-sizes", "Folder sizes").icon("hard-drive").small().loading(self.du_running).tooltip("Measure every folder here (du, 8 s limit each)").on_click(cx.listener(|v, _, w, cx| v.act(Act::CalcSize, w, cx))).render(t).into_any_element());
+            right.push(ui::button("fm-sizes", "Folder sizes").icon("hard-drive").small().loading(self.du_running).tooltip("Measure every folder here, in parallel on the server").on_click(cx.listener(|v, _, w, cx| v.act(Act::CalcSize, w, cx))).render(t).into_any_element());
             if !ro {
                 right.push(ui::icon_button(t, "fm-newdir", "folder-plus", "New folder", cx.listener(|v, _, w, cx| v.act(Act::NewFolder, w, cx))).into_any_element());
                 right.push(ui::icon_button(t, "fm-newfile", "file-plus", "New file", cx.listener(|v, _, w, cx| v.act(Act::NewFile, w, cx))).into_any_element());
@@ -2418,7 +2527,7 @@ impl FilesView {
                 .map(|e| {
                     if e.is_dir {
                         match self.sizes.get(&self.abs(&e.name)) {
-                            Some(SizeState::Done(n)) => *n,
+                            Some(SizeState::Done(n) | SizeState::Partial(n)) => *n,
                             _ => 0,
                         }
                     } else {
@@ -2621,5 +2730,21 @@ mod bookmark_tests {
     fn labels_disambiguate_shared_names() {
         let v: Vec<String> = ["/", "/var/lib/craftit", "/home/ubuntu/app/logs", "/var/log/app/logs"].iter().map(|s| s.to_string()).collect();
         assert_eq!(bookmark_labels(&v), ["/", "craftit", "app/logs", "app/logs"]);
+    }
+}
+
+/// What has come back for one folder while its size is being measured.
+#[derive(Default)]
+struct DuTally {
+    /// Subfolders it was split into; known once its `__DIR__` line arrives.
+    parts: Option<usize>,
+    done: usize,
+    bytes: u64,
+}
+
+impl DuTally {
+    /// `Some(Some(Done))` once every piece is in.
+    fn result(&self) -> Option<Option<SizeState>> {
+        (self.parts? <= self.done).then_some(Some(SizeState::Done(self.bytes)))
     }
 }

@@ -33,9 +33,11 @@ impl Entry {
 /// A folder's `du` size: running, known, or gave up after 8 seconds.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SizeState {
-    Calc,
+    /// Being measured; the bytes counted so far.
+    Calc(u64),
     Done(u64),
-    Slow,
+    /// Hit the time limit; at least this many bytes.
+    Partial(u64),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -524,19 +526,68 @@ pub fn fmt_time(mtime: i64, skew: i64) -> String {
     jiff::Timestamp::from_second(local).map(|ts| ts.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %Y").to_string()).unwrap_or_default()
 }
 
-/// Folder sizes: `du -sxb` three at a time, capped at 8 seconds.
+/// Seconds one piece of a folder may take before the folder shows as slow.
+pub const DU_LIMIT: u64 = 120;
+
+/// Folder sizes, measured in parallel.
+///
+/// Each folder is split two levels down: one `find` pass sums everything
+/// down to its sub-subfolders (the folder's own files, its subfolders' files)
+/// and counts the sub-subfolders. Those go into one work queue that `xargs`
+/// hands to `du -sxb`, 16 per run, on as many workers as the server has cores
+/// (2 to 8), at low priority and with a time limit per run. So even one huge
+/// tree (node_modules, .git/objects, …) is spread over every worker, without
+/// starting a process per folder.
+///
+/// Output, streamed as work finishes: first
+/// `__DIR__<TAB>pieces<TAB>own bytes<TAB>folder` for every folder (or
+/// `__FAIL__<TAB>folder` if it can't be read), then plain `du` lines,
+/// `bytes<TAB>folder/sub/subsub`. A folder is done once every piece has
+/// reported; pieces still missing when the run ends took too long.
+///
+/// `du` counts a hard-linked file once per run, so a file hard-linked into
+/// two pieces that land in different runs is counted twice. That's rare
+/// (some backup tools, some package managers) and only makes a size read
+/// high; correcting it would need a second full scan.
 pub fn du_script(paths: &[String]) -> String {
     let args = paths.iter().map(|p| sh_quote(p)).collect::<Vec<_>>().join(" ");
-    format!("if command -v timeout >/dev/null 2>&1; then timeout 8 du -sxb -- {args} 2>/dev/null; else du -sxb -- {args} 2>/dev/null; fi; true")
+    format!(
+        r#"T=""; command -v timeout >/dev/null 2>&1 && T="timeout {DU_LIMIT}"
+N=""; command -v nice >/dev/null 2>&1 && N="nice -n 10"
+J=$(nproc 2>/dev/null || echo 4); [ "$J" -gt 8 ] && J=8; [ "$J" -lt 2 ] && J=2
+ok() {{ [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]; }}
+for d in {args}; do
+  if ! ok "$d"; then printf '__FAIL__\t%s\n' "$d"; continue; fi
+  r=$(find "$d" -xdev -maxdepth 2 -printf '%d %y %s\n' 2>/dev/null | awk '$1==2 && $2=="d" {{n++; next}} {{s+=$3}} END {{printf "%d\t%.0f", n, s}}')
+  printf '__DIR__\t%s\t%s\n' "$r" "$d"
+done
+for d in {args}; do ok "$d" && find "$d" -xdev -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null; done | xargs -0 -r -n 16 -P "$J" $N $T du -sxb -- 2>/dev/null
+true"#
+    )
 }
 
-pub fn parse_du(out: &str) -> Vec<(String, u64)> {
-    out.lines()
-        .filter_map(|l| {
-            let (n, p) = l.split_once('\t')?;
-            Some((p.to_owned(), n.trim().parse().ok()?))
-        })
-        .collect()
+#[derive(Debug, PartialEq)]
+pub enum DuLine {
+    /// A folder's subfolder count and the bytes of its own files.
+    Dir { path: String, parts: usize, own: u64 },
+    /// One piece's size, filed under the folder it belongs to.
+    Part { path: String, bytes: u64 },
+    Fail(String),
+}
+
+pub fn parse_du_line(l: &str) -> Option<DuLine> {
+    let (tag, rest) = l.split_once('\t')?;
+    Some(match tag {
+        "__DIR__" => {
+            let mut it = rest.splitn(3, '\t');
+            let parts = it.next()?.trim().parse().ok()?;
+            let own = it.next()?.trim().parse().ok()?;
+            DuLine::Dir { path: it.next()?.to_owned(), parts, own }
+        }
+        "__FAIL__" => DuLine::Fail(rest.to_owned()),
+        // Pieces sit two levels below the folder they belong to.
+        n => DuLine::Part { path: parent(&parent(rest)), bytes: n.trim().parse().ok()? },
+    })
 }
 
 #[cfg(test)]
@@ -554,6 +605,15 @@ mod tests {
         assert_eq!(l.entries[2].name, "weird\tname\nx");
         assert!(l.entries[3].broken);
         assert_eq!(l.disk.unwrap().mount, "/");
+    }
+
+    #[test]
+    fn du_lines() {
+        assert_eq!(parse_du_line("__DIR__\t3\t8192\t/a\tb"), Some(DuLine::Dir { path: "/a\tb".into(), parts: 3, own: 8192 }));
+        assert_eq!(parse_du_line("4096\t/a b/node_modules/react"), Some(DuLine::Part { path: "/a b".into(), bytes: 4096 }));
+        assert_eq!(parse_du_line("__FAIL__\t/x"), Some(DuLine::Fail("/x".into())));
+        assert_eq!(parse_du_line("du: cannot read"), None);
+        assert!(du_script(&["/a b".into()]).contains("'/a b'"));
     }
 
     #[test]
