@@ -35,6 +35,11 @@ cargo test --bin rigs
 
 You need Rust (stable) and the Xcode command line tools.
 
+The installer window's background is drawn by
+`scripts/make-dmg-background.swift` (`swift scripts/make-dmg-background.swift
+assets/dmg`), and `scripts/package-dmg.sh` lays out the window with
+[dmgbuild](https://github.com/dmgbuild/dmgbuild).
+
 ## Releasing
 
 ```sh

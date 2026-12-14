@@ -68,14 +68,18 @@ jobs:
           codesign --verify --deep --strict dist/Rigs.app
           codesign -d -r- dist/Rigs.app 2>&1 | tee /dev/stderr | grep -qi "H\"$SIGNER\""
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Package
         run: |
-          cd dist
           ZIP="Rigs-$VERSION-macos-arm64.zip"
           DMG="Rigs-$VERSION-macos-arm64.dmg"
+          # The installer window: drag to Applications, plus the "Open Anyway" card.
+          scripts/package-dmg.sh "dist/$DMG"
+          cd dist
           ditto -c -k --keepParent Rigs.app "$ZIP"
-          mkdir dmg && cp -R Rigs.app dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname "Rigs $VERSION" -srcfolder dmg -ov -format UDZO "$DMG"
           shasum -a 256 "$ZIP" "$DMG" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
